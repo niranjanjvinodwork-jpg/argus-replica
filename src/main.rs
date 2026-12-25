@@ -1,12 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod collector;
+mod hardware;
 mod history;
 mod model;
 mod platform;
 mod rules;
 mod theme;
 mod ui;
+mod win_icons;
 
 fn load_app_icon() -> Option<egui::IconData> {
     let bytes = include_bytes!("../assets/logo.png");

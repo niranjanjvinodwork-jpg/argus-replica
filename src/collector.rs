@@ -14,6 +14,7 @@ pub struct TelemetryCollector {
     networks: Networks,
     components: Components,
     last_tick: Instant,
+    tick_count: u64,
     prev_disk_bytes: HashMap<u32, (u64, u64)>,
     refresh_kind: ProcessRefreshKind,
 }
@@ -38,7 +39,8 @@ impl TelemetryCollector {
             networks,
             components,
             last_tick: Instant::now(),
-            prev_disk_bytes: HashMap::new(),
+            tick_count: 0,
+            prev_disk_bytes: HashMap::with_capacity(256),
             refresh_kind,
         }
     }
@@ -52,14 +54,18 @@ impl TelemetryCollector {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f64().max(0.1);
         self.last_tick = now;
+        let refresh_slow = self.tick_count % 3 == 0;
+        self.tick_count = self.tick_count.wrapping_add(1);
 
         self.sys.refresh_cpu_all();
         self.sys.refresh_memory();
         self.sys
             .refresh_processes_specifics(ProcessesToUpdate::All, true, self.refresh_kind);
-        self.disks.refresh(false);
         self.networks.refresh(false);
-        self.components.refresh(false);
+        if refresh_slow {
+            self.disks.refresh(false);
+            self.components.refresh(false);
+        }
 
         let cpus = self.sys.cpus();
         let per_core_cpu: Vec<f32> = cpus.iter().map(|c| c.cpu_usage()).collect();
@@ -99,23 +105,32 @@ impl TelemetryCollector {
         let mut total_disk_read_bps = 0u64;
         let mut total_disk_write_bps = 0u64;
         let proc_len = self.sys.processes().len();
-        let mut next_prev = HashMap::with_capacity(proc_len);
         let mut processes = Vec::with_capacity(proc_len);
+        let sys_procs = self.sys.processes();
 
         let core_count = cpus.len().max(1) as f32;
-        for (pid, proc_info) in self.sys.processes() {
+        for (pid, proc_info) in sys_procs {
             let raw_pid = pid.as_u32();
             let usage = proc_info.disk_usage();
-            let (prev_r, prev_w) = self
+            let entry = self
                 .prev_disk_bytes
-                .get(&raw_pid)
-                .copied()
-                .unwrap_or((usage.total_read_bytes, usage.total_written_bytes));
-            let r_bps = (usage.total_read_bytes.saturating_sub(prev_r) as f64 / dt) as u64;
-            let w_bps = (usage.total_written_bytes.saturating_sub(prev_w) as f64 / dt) as u64;
-            next_prev.insert(raw_pid, (usage.total_read_bytes, usage.total_written_bytes));
+                .entry(raw_pid)
+                .or_insert((usage.total_read_bytes, usage.total_written_bytes));
+            let r_bps = (usage.total_read_bytes.saturating_sub(entry.0) as f64 / dt) as u64;
+            let w_bps = (usage.total_written_bytes.saturating_sub(entry.1) as f64 / dt) as u64;
+            *entry = (usage.total_read_bytes, usage.total_written_bytes);
             total_disk_read_bps = total_disk_read_bps.saturating_add(r_bps);
             total_disk_write_bps = total_disk_write_bps.saturating_add(w_bps);
+
+            let status = match proc_info.status() {
+                sysinfo::ProcessStatus::Run => "Run",
+                sysinfo::ProcessStatus::Sleep => "Sleep",
+                sysinfo::ProcessStatus::Idle => "Idle",
+                sysinfo::ProcessStatus::Zombie => "Zombie",
+                sysinfo::ProcessStatus::Stop => "Stop",
+                sysinfo::ProcessStatus::Dead => "Dead",
+                _ => "Active",
+            };
 
             processes.push(ProcessEntry {
                 pid: raw_pid,
@@ -129,7 +144,7 @@ impl TelemetryCollector {
                 memory_bytes: proc_info.memory(),
                 disk_read_bps: r_bps,
                 disk_write_bps: w_bps,
-                status: format!("{:?}", proc_info.status()),
+                status: status.to_string(),
                 efficiency_mode: efficiency_flags.get(&raw_pid).copied().unwrap_or(false),
                 priority: priority_flags
                     .get(&raw_pid)
@@ -138,7 +153,11 @@ impl TelemetryCollector {
                 start_time_secs: proc_info.start_time(),
             });
         }
-        self.prev_disk_bytes = next_prev;
+        // Prune dead PIDs in-place (zero HashMap reallocation per tick).
+        if refresh_slow {
+            self.prev_disk_bytes
+                .retain(|pid, _| sys_procs.contains_key(&sysinfo::Pid::from_u32(*pid)));
+        }
 
         let disks = self
             .disks
