@@ -667,7 +667,7 @@ pub fn list_services() -> Vec<ServiceEntry> {
     }
 }
 
-/// Enumerate startup items.
+/// Enumerate startup items with their real Windows Task Manager enabled/disabled state.
 pub fn list_startup_apps() -> Vec<StartupEntry> {
     #[cfg(windows)]
     {
@@ -676,19 +676,22 @@ pub fn list_startup_apps() -> Vec<StartupEntry> {
             RegOpenKeyExW,
         };
         let mut out = Vec::new();
-        let keys: [(HKEY, &str, &str); 2] = [
+        let keys: [(HKEY, &str, &str, &str); 2] = [
             (
                 HKEY_CURRENT_USER,
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
                 "HKCU\\Run",
             ),
             (
                 HKEY_LOCAL_MACHINE,
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
                 "HKLM\\Run",
             ),
         ];
-        for (root, subkey, label) in keys {
+        for (root, subkey, approved_key, label) in keys {
+            let approved = read_startup_approved_map(root, approved_key);
             let wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
             let mut hkey: HKEY = std::ptr::null_mut();
             let rc = unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, KEY_READ, &mut hkey) };
@@ -731,11 +734,15 @@ pub fn list_startup_apps() -> Vec<StartupEntry> {
                     .collect();
                 let end = words.iter().position(|&c| c == 0).unwrap_or(words.len());
                 let command = String::from_utf16_lossy(&words[..end]);
+                let enabled = approved
+                    .get(&name.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or(true);
                 out.push(StartupEntry {
                     name,
                     command,
                     location: label.to_string(),
-                    enabled: true,
+                    enabled,
                 });
             }
             unsafe { RegCloseKey(hkey) };
@@ -773,6 +780,150 @@ pub fn list_startup_apps() -> Vec<StartupEntry> {
         }
         out
     }
+}
+
+/// Enable or disable a startup entry in-place (synced with Windows Task Manager).
+pub fn set_startup_enabled(entry: &StartupEntry, enable: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_BINARY,
+            RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+        };
+        let root: HKEY = if entry.location.eq_ignore_ascii_case("HKLM\\Run") {
+            HKEY_LOCAL_MACHINE
+        } else {
+            HKEY_CURRENT_USER
+        };
+        let subkey = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+        let wide_key: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let wide_name: Vec<u16> = entry.name.encode_utf16().chain(std::iter::once(0)).collect();
+
+        // Windows Task Manager StartupApproved format: 12-byte REG_BINARY.
+        // Byte 0: 0x02 = Enabled, 0x03 = Disabled.
+        let mut data = [0u8; 12];
+        data[0] = if enable { 0x02 } else { 0x03 };
+
+        unsafe {
+            let mut hkey: HKEY = std::ptr::null_mut();
+            let rc = RegCreateKeyExW(
+                root,
+                wide_key.as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            );
+            if rc != 0 {
+                return Err(if entry.location.eq_ignore_ascii_case("HKLM\\Run") {
+                    format!("Administrator privileges required to modify {}", entry.name)
+                } else {
+                    format!("Failed to open StartupApproved key (error {rc})")
+                });
+            }
+            let set_rc = RegSetValueExW(
+                hkey,
+                wide_name.as_ptr(),
+                0,
+                REG_BINARY,
+                data.as_ptr(),
+                data.len() as u32,
+            );
+            RegCloseKey(hkey);
+            if set_rc != 0 {
+                Err(format!("Failed to update {} (error {set_rc})", entry.name))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let cfg = dirs::config_dir().ok_or_else(|| "Config directory not found".to_string())?;
+        let dir = cfg.join("autostart");
+        let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
+        for e in entries.flatten() {
+            let path = e.path();
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let matches = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Name="))
+                    .is_some_and(|n| n == entry.name);
+                if matches {
+                    let target_line = if enable { "Hidden=false" } else { "Hidden=true" };
+                    let mut updated = Vec::new();
+                    let mut replaced = false;
+                    for line in text.lines() {
+                        if line.starts_with("Hidden=") {
+                            updated.push(target_line);
+                            replaced = true;
+                        } else {
+                            updated.push(line);
+                        }
+                    }
+                    if !replaced {
+                        updated.push(target_line);
+                    }
+                    std::fs::write(&path, format!("{}\n", updated.join("\n")))
+                        .map_err(|err| err.to_string())?;
+                    return Ok(());
+                }
+            }
+        }
+        Err(format!("Autostart entry not found: {}", entry.name))
+    }
+}
+
+#[cfg(windows)]
+fn read_startup_approved_map(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+) -> HashMap<String, bool> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, KEY_READ, REG_BINARY, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
+    };
+    let mut map = HashMap::new();
+    let wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: HKEY = std::ptr::null_mut();
+    if unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+        return map;
+    }
+    let mut idx = 0u32;
+    loop {
+        let mut name_buf = [0u16; 256];
+        let mut name_len = name_buf.len() as u32;
+        let mut data_buf = [0u8; 32];
+        let mut data_len = data_buf.len() as u32;
+        let mut kind = 0u32;
+        let rc = unsafe {
+            RegEnumValueW(
+                hkey,
+                idx,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null_mut(),
+                &mut kind,
+                data_buf.as_mut_ptr(),
+                &mut data_len,
+            )
+        };
+        if rc != 0 {
+            break;
+        }
+        idx += 1;
+        if kind == REG_BINARY && data_len >= 1 {
+            let name_take = (name_len as usize).min(name_buf.len());
+            let name = String::from_utf16_lossy(&name_buf[..name_take]).to_ascii_lowercase();
+            // Even status byte (e.g. 0x02, 0x06) means enabled; odd (e.g. 0x03) means disabled.
+            let enabled = data_buf[0] % 2 == 0;
+            map.insert(name, enabled);
+        }
+    }
+    unsafe { RegCloseKey(hkey) };
+    map
 }
 
 #[cfg(windows)]

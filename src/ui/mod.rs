@@ -568,9 +568,21 @@ impl eframe::App for ArgusReplicaApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    let temp_part = self
+                        .snapshot
+                        .cpu_temp_c
+                        .or_else(|| {
+                            self.hw_info
+                                .thermal_sensors
+                                .iter()
+                                .map(|(_, t)| *t)
+                                .reduce(f32::max)
+                        })
+                        .map(|t| format!("   |   Temp: {t:.1} °C"))
+                        .unwrap_or_default();
                     ui.label(
                         egui::RichText::new(format!(
-                            "Processes: {}   |   CPU: {:.1}%   |   Memory: {:.1}%   |   Uptime: {}",
+                            "Processes: {}   |   CPU: {:.1}%   |   Memory: {:.1}%{temp_part}   |   Uptime: {}",
                             self.snapshot.process_count,
                             self.snapshot.total_cpu_percent,
                             self.snapshot.mem_percent(),

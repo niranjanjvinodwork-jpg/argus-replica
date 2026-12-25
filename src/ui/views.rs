@@ -576,15 +576,31 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 ui.label(format!("Processes: {}", app.snapshot.process_count));
                 ui.separator();
                 ui.label(format!("Uptime: {}", format_uptime(app.snapshot.uptime_secs)));
-                if let Some(temp) = app.snapshot.cpu_temp_c {
-                    ui.separator();
-                    ui.label(RichText::new(format!("Temp: {temp:.1} °C")).color(app.palette.warning));
-                }
                 if let Some(mw) = app.hw_info.power.charge_rate_mw {
                     ui.separator();
                     let w = (mw.abs() as f32) / 1000.0;
                     let dir = if mw >= 0 { "Charging" } else { "Draw" };
                     ui.label(format!("{dir}: {w:.1} W"));
+                }
+                let best_temp = app.snapshot.cpu_temp_c.or_else(|| {
+                    app.hw_info
+                        .thermal_sensors
+                        .iter()
+                        .map(|(_, t)| *t)
+                        .reduce(f32::max)
+                });
+                ui.separator();
+                if let Some(temp) = best_temp {
+                    let temp_col = if temp >= 80.0 {
+                        app.palette.danger
+                    } else if temp >= 65.0 {
+                        app.palette.warning
+                    } else {
+                        app.palette.success
+                    };
+                    ui.label(RichText::new(format!("Temp: {temp:.1} °C")).strong().color(temp_col));
+                } else {
+                    ui.label(RichText::new("Temp: N/A").color(app.palette.text_secondary));
                 }
             });
 
@@ -734,6 +750,24 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                     if let Some(mw) = pwr.charge_rate_mw {
                         let w = (mw.abs() as f32) / 1000.0;
                         ui.label(format!("Rate: {:.1} W", w));
+                        ui.separator();
+                    }
+                    let card_temp = app.snapshot.cpu_temp_c.or_else(|| {
+                        app.hw_info
+                            .thermal_sensors
+                            .iter()
+                            .map(|(_, t)| *t)
+                            .reduce(f32::max)
+                    });
+                    if let Some(temp) = card_temp {
+                        let tcol = if temp >= 80.0 {
+                            app.palette.danger
+                        } else if temp >= 65.0 {
+                            app.palette.warning
+                        } else {
+                            app.palette.success
+                        };
+                        ui.label(RichText::new(format!("Temp: {temp:.1} °C")).color(tcol));
                         ui.separator();
                     }
                     if let Some(wear) = pwr.wear_percent() {
@@ -1091,8 +1125,9 @@ pub fn render_startup(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         ui.label(RichText::new("No startup entries detected.").color(app.palette.text_secondary));
     } else {
         let ctx = ui.ctx().clone();
+        let mut pending_toggle: Option<(usize, bool)> = None;
         ScrollArea::vertical().show(ui, |ui| {
-            for item in &app.startup_apps {
+            for (idx, item) in app.startup_apps.iter().enumerate() {
                 card_frame(&app.palette).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         app.icon_cache.draw_icon(&ctx, ui, &item.name, &item.command, 18.0);
@@ -1100,11 +1135,39 @@ pub fn render_startup(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                         let status_color = if item.enabled { app.palette.success } else { app.palette.text_secondary };
                         ui.label(RichText::new(if item.enabled { "Enabled" } else { "Disabled" }).color(status_color));
                         ui.label(RichText::new(&item.location).color(app.palette.text_secondary));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let btn_label = if item.enabled { "Disable" } else { "Enable" };
+                            let btn_color = if item.enabled {
+                                app.palette.danger
+                            } else {
+                                app.palette.success
+                            };
+                            if ui
+                                .button(RichText::new(btn_label).color(btn_color))
+                                .clicked()
+                            {
+                                pending_toggle = Some((idx, !item.enabled));
+                            }
+                        });
                     });
                     ui.label(RichText::new(&item.command).size(11.5).color(app.palette.text_secondary));
                 });
             }
         });
+        if let Some((idx, target_state)) = pending_toggle
+            && let Some(entry) = app.startup_apps.get(idx).cloned()
+        {
+            match platform::set_startup_enabled(&entry, target_state) {
+                Ok(()) => {
+                    if let Some(item) = app.startup_apps.get_mut(idx) {
+                        item.enabled = target_state;
+                    }
+                    let word = if target_state { "Enabled" } else { "Disabled" };
+                    app.set_status(format!("{word} startup app: {}", entry.name));
+                }
+                Err(err) => app.set_status(err),
+            }
+        }
     }
 }
 
