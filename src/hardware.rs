@@ -207,11 +207,30 @@ $vram = if ($g.AdapterRAM) { [math]::Round($g.AdapterRAM / 1MB) } else { 0 }
 fn read_dynamic_sensors(info: &mut HardwareInfo) {
     let script = r#"
 $ErrorActionPreference='SilentlyContinue'
+# 1) Non-admin Windows performance counter thermal zones (Kelvin -> Celsius)
+$pz = Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation
+foreach ($z in $pz) {
+  if ($z.Temperature -gt 280 -and $z.Temperature -lt 400) {
+    $c = [math]::Round($z.Temperature - 273.15, 1)
+    "TEMP=$($z.Name)|$c"
+  }
+}
+# 2) ACPI WMI thermal zones (requires admin / firmware support; tenths of Kelvin)
 $t = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature
 foreach ($z in $t) {
-  if ($z.CurrentTemperature -gt 2000) {
+  if ($z.CurrentTemperature -gt 2800 -and $z.CurrentTemperature -lt 4000) {
     $c = [math]::Round(($z.CurrentTemperature / 10.0) - 273.15, 1)
     "TEMP=$($z.InstanceName)|$c"
+  }
+}
+# 3) LibreHardwareMonitor / OpenHardwareMonitor WMI sensors (real CPU die temp on Ryzen/Intel)
+foreach ($ns in @('root/LibreHardwareMonitor', 'root/OpenHardwareMonitor')) {
+  $ls = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'"
+  foreach ($s in $ls) {
+    if ($s.Value -gt 15 -and $s.Value -lt 125) {
+      $c = [math]::Round([double]$s.Value, 1)
+      "TEMP=$($s.Name)|$c"
+    }
   }
 }
 $b = Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus | Select-Object -First 1
@@ -224,19 +243,21 @@ $f = Get-CimInstance -Namespace root/wmi -ClassName BatteryFullChargedCapacity |
 if ($s.DesignedCapacity -gt 0) { "DESIGN=$($s.DesignedCapacity)" }
 if ($f.FullChargedCapacity -gt 0) { "FULL=$($f.FullChargedCapacity)" }
 "#;
-    let mut sensors = Vec::new();
+    let mut sensors: Vec<(String, f32)> = Vec::new();
     if let Some(out) = silent_ps(script) {
         for line in out.lines() {
             if let Some(rest) = line.strip_prefix("TEMP=") {
                 if let Some((name, val)) = rest.split_once('|') {
                     if let Ok(c) = val.trim().parse::<f32>() {
-                        if (0.0..=125.0).contains(&c) {
+                        if (15.0..=125.0).contains(&c) {
                             let label = name
                                 .split('\\')
                                 .last()
                                 .unwrap_or("Thermal")
                                 .replace('_', " ");
-                            sensors.push((label, c));
+                            if !sensors.iter().any(|(existing, _)| existing.eq_ignore_ascii_case(&label)) {
+                                sensors.push((label, c));
+                            }
                         }
                     }
                 }

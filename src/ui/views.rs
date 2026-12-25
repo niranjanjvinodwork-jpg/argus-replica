@@ -600,7 +600,8 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                     };
                     ui.label(RichText::new(format!("Temp: {temp:.1} °C")).strong().color(temp_col));
                 } else {
-                    ui.label(RichText::new("Temp: N/A").color(app.palette.text_secondary));
+                    ui.label(RichText::new("Temp: N/A").color(app.palette.text_secondary))
+                        .on_hover_text("No thermal sensor exposed. Try Run as Administrator (for ACPI zones) or run LibreHardwareMonitor for AMD Ryzen/Intel die temperatures.");
                 }
             });
 
@@ -626,21 +627,18 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                     ui.label(RichText::new("Memory").strong().size(15.0).color(app.palette.mem_line));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!(
-                                "{} / {} ({:.1}%)",
-                                format_bytes(app.snapshot.mem_used_bytes),
-                                format_bytes(app.snapshot.mem_total_bytes),
-                                app.snapshot.mem_percent()
-                            ))
-                            .strong()
-                            .size(13.0),
+                            RichText::new(format!("{:.1}%", app.snapshot.mem_percent()))
+                                .strong()
+                                .size(14.5),
                         );
                     });
                 });
                 charts::sparkline_smooth(ui, &app.mem_vals, 100.0, app.palette.mem_line, 86.0, phase);
                 ui.label(
                     RichText::new(format!(
-                        "Swap / Pagefile: {} / {}",
+                        "{} / {}  ·  Swap: {} / {}",
+                        format_bytes(app.snapshot.mem_used_bytes),
+                        format_bytes(app.snapshot.mem_total_bytes),
                         format_bytes(app.snapshot.swap_used_bytes),
                         format_bytes(app.snapshot.swap_total_bytes)
                     ))
