@@ -10,7 +10,9 @@ pub fn kill_process(pid: u32) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+        };
         unsafe {
             let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
             if handle.is_null() {
@@ -104,7 +106,9 @@ pub fn set_priority(pid: u32, level: PriorityLevel) -> Result<(), String> {
         if status.success() {
             Ok(())
         } else {
-            Err(format!("Could not renice PID {pid} (may require elevated rights)"))
+            Err(format!(
+                "Could not renice PID {pid} (may require elevated rights)"
+            ))
         }
     }
 }
@@ -131,7 +135,9 @@ pub fn set_efficiency_mode(pid: u32, enable: bool) -> Result<(), String> {
         unsafe {
             let handle = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
             if handle.is_null() {
-                return Err(format!("Access denied toggling Efficiency Mode for PID {pid}"));
+                return Err(format!(
+                    "Access denied toggling Efficiency Mode for PID {pid}"
+                ));
             }
             let ok = SetProcessInformation(
                 handle,
@@ -165,7 +171,10 @@ pub fn set_efficiency_mode(pid: u32, enable: bool) -> Result<(), String> {
 }
 
 /// Query processes holding locks/handles on a file or folder.
-pub fn find_file_locks(target: &Path, processes: &[ProcessEntry]) -> Result<Vec<FileLockEntry>, String> {
+pub fn find_file_locks(
+    target: &Path,
+    processes: &[ProcessEntry],
+) -> Result<Vec<FileLockEntry>, String> {
     if !target.exists() {
         return Err(format!("Path does not exist: {}", target.display()));
     }
@@ -189,7 +198,9 @@ pub fn find_file_locks(target: &Path, processes: &[ProcessEntry]) -> Result<Vec<
                 .chain(std::iter::once(0))
                 .collect();
             let ptr = wide.as_ptr();
-            let reg = unsafe { RmRegisterResources(session, 1, &ptr, 0, std::ptr::null(), 0, std::ptr::null()) };
+            let reg = unsafe {
+                RmRegisterResources(session, 1, &ptr, 0, std::ptr::null(), 0, std::ptr::null())
+            };
             if reg != 0 {
                 return Err(format!("RmRegisterResources failed (error {reg})"));
             }
@@ -197,7 +208,13 @@ pub fn find_file_locks(target: &Path, processes: &[ProcessEntry]) -> Result<Vec<
             let mut count = 0u32;
             let mut reasons = 0u32;
             let first = unsafe {
-                RmGetList(session, &mut needed, &mut count, std::ptr::null_mut(), &mut reasons)
+                RmGetList(
+                    session,
+                    &mut needed,
+                    &mut count,
+                    std::ptr::null_mut(),
+                    &mut reasons,
+                )
             };
             if first == 0 && needed == 0 {
                 return Ok(Vec::new());
@@ -209,7 +226,13 @@ pub fn find_file_locks(target: &Path, processes: &[ProcessEntry]) -> Result<Vec<
             let mut apps: Vec<RM_PROCESS_INFO> =
                 vec![unsafe { std::mem::zeroed() }; count as usize];
             let second = unsafe {
-                RmGetList(session, &mut needed, &mut count, apps.as_mut_ptr(), &mut reasons)
+                RmGetList(
+                    session,
+                    &mut needed,
+                    &mut count,
+                    apps.as_mut_ptr(),
+                    &mut reasons,
+                )
             };
             if second != 0 {
                 return Err(format!("RmGetList failed (error {second})"));
@@ -241,7 +264,8 @@ pub fn find_file_locks(target: &Path, processes: &[ProcessEntry]) -> Result<Vec<
             .unwrap_or_else(|_| target.to_path_buf())
             .to_string_lossy()
             .to_string();
-        let name_map: HashMap<u32, &str> = processes.iter().map(|p| (p.pid, p.name.as_str())).collect();
+        let name_map: HashMap<u32, &str> =
+            processes.iter().map(|p| (p.pid, p.name.as_str())).collect();
         let mut results = Vec::new();
         let Ok(proc_dir) = std::fs::read_dir("/proc") else {
             return Ok(results);
@@ -260,7 +284,11 @@ pub fn find_file_locks(target: &Path, processes: &[ProcessEntry]) -> Result<Vec<
                     if link_str.starts_with(&target_str) {
                         results.push(FileLockEntry {
                             pid,
-                            process_name: name_map.get(&pid).copied().unwrap_or("unknown").to_string(),
+                            process_name: name_map
+                                .get(&pid)
+                                .copied()
+                                .unwrap_or("unknown")
+                                .to_string(),
                             app_type: "OpenHandle".to_string(),
                             path: link_str.to_string(),
                         });
@@ -275,10 +303,8 @@ pub fn find_file_locks(target: &Path, processes: &[ProcessEntry]) -> Result<Vec<
 
 /// Enumerate active TCP/UDP network connections and listening ports.
 pub fn list_connections(processes: &[ProcessEntry]) -> Vec<ConnectionEntry> {
-    let name_map: HashMap<u32, String> = processes
-        .iter()
-        .map(|p| (p.pid, p.name.clone()))
-        .collect();
+    let name_map: HashMap<u32, String> =
+        processes.iter().map(|p| (p.pid, p.name.clone())).collect();
 
     #[cfg(windows)]
     {
@@ -313,17 +339,34 @@ pub fn list_connections(processes: &[ProcessEntry]) -> Vec<ConnectionEntry> {
         // IPv4 TCP
         let mut size = 0u32;
         unsafe {
-            GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 0, AF_INET as u32, TCP_TABLE_OWNER_PID_ALL, 0);
+            GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET as u32,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            );
         }
         if size > 0 {
-            let mut buf = vec![0u8; size as usize];
+            let mut buf = vec![0u32; (size as usize).div_ceil(4)];
             let rc = unsafe {
-                GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, AF_INET as u32, TCP_TABLE_OWNER_PID_ALL, 0)
+                GetExtendedTcpTable(
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                    0,
+                    AF_INET as u32,
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                )
             };
             if rc == 0 {
                 let table = unsafe { &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID) };
                 let rows = unsafe {
-                    std::slice::from_raw_parts(table.table.as_ptr() as *const MIB_TCPROW_OWNER_PID, table.dwNumEntries as usize)
+                    std::slice::from_raw_parts(
+                        table.table.as_ptr() as *const MIB_TCPROW_OWNER_PID,
+                        table.dwNumEntries as usize,
+                    )
                 };
                 for r in rows {
                     let local_port = u16::from_be(r.dwLocalPort as u16);
@@ -337,7 +380,10 @@ pub fn list_connections(processes: &[ProcessEntry]) -> Vec<ConnectionEntry> {
                         remote_port,
                         state: tcp_state(r.dwState).into(),
                         pid: Some(pid),
-                        process_name: name_map.get(&pid).cloned().unwrap_or_else(|| "System".into()),
+                        process_name: name_map
+                            .get(&pid)
+                            .cloned()
+                            .unwrap_or_else(|| "System".into()),
                     });
                 }
             }
@@ -346,17 +392,34 @@ pub fn list_connections(processes: &[ProcessEntry]) -> Vec<ConnectionEntry> {
         // IPv4 UDP
         let mut size = 0u32;
         unsafe {
-            GetExtendedUdpTable(std::ptr::null_mut(), &mut size, 0, AF_INET as u32, UDP_TABLE_OWNER_PID, 0);
+            GetExtendedUdpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET as u32,
+                UDP_TABLE_OWNER_PID,
+                0,
+            );
         }
         if size > 0 {
-            let mut buf = vec![0u8; size as usize];
+            let mut buf = vec![0u32; (size as usize).div_ceil(4)];
             let rc = unsafe {
-                GetExtendedUdpTable(buf.as_mut_ptr().cast(), &mut size, 0, AF_INET as u32, UDP_TABLE_OWNER_PID, 0)
+                GetExtendedUdpTable(
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                    0,
+                    AF_INET as u32,
+                    UDP_TABLE_OWNER_PID,
+                    0,
+                )
             };
             if rc == 0 {
                 let table = unsafe { &*(buf.as_ptr() as *const MIB_UDPTABLE_OWNER_PID) };
                 let rows = unsafe {
-                    std::slice::from_raw_parts(table.table.as_ptr() as *const MIB_UDPROW_OWNER_PID, table.dwNumEntries as usize)
+                    std::slice::from_raw_parts(
+                        table.table.as_ptr() as *const MIB_UDPROW_OWNER_PID,
+                        table.dwNumEntries as usize,
+                    )
                 };
                 for r in rows {
                     let pid = r.dwOwningPid;
@@ -368,7 +431,10 @@ pub fn list_connections(processes: &[ProcessEntry]) -> Vec<ConnectionEntry> {
                         remote_port: 0,
                         state: "OPEN".into(),
                         pid: Some(pid),
-                        process_name: name_map.get(&pid).cloned().unwrap_or_else(|| "System".into()),
+                        process_name: name_map
+                            .get(&pid)
+                            .cloned()
+                            .unwrap_or_else(|| "System".into()),
                     });
                 }
             }
@@ -436,11 +502,11 @@ fn parse_proc_addr(raw: &str) -> (String, u16) {
         return ("0.0.0.0".into(), 0);
     };
     let port = u16::from_str_radix(port_hex, 16).unwrap_or(0);
-    if ip_hex.len() == 8 {
-        if let Ok(val) = u32::from_str_radix(ip_hex, 16) {
-            let b = val.to_le_bytes();
-            return (format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]), port);
-        }
+    if ip_hex.len() == 8
+        && let Ok(val) = u32::from_str_radix(ip_hex, 16)
+    {
+        let b = val.to_le_bytes();
+        return (format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]), port);
     }
     (ip_hex.to_string(), port)
 }
@@ -485,7 +551,11 @@ pub fn list_services() -> Vec<ServiceEntry> {
         };
         let mut out = Vec::new();
         unsafe {
-            let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ENUMERATE_SERVICE);
+            let scm = OpenSCManagerW(
+                std::ptr::null(),
+                std::ptr::null(),
+                SC_MANAGER_ENUMERATE_SERVICE,
+            );
             if scm.is_null() {
                 return out;
             }
@@ -505,13 +575,13 @@ pub fn list_services() -> Vec<ServiceEntry> {
                 std::ptr::null(),
             );
             if needed > 0 {
-                let mut buf = vec![0u8; needed as usize];
+                let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
                 let ok = EnumServicesStatusExW(
                     scm,
                     SC_ENUM_PROCESS_INFO,
                     SERVICE_WIN32,
                     SERVICE_STATE_ALL,
-                    buf.as_mut_ptr(),
+                    buf.as_mut_ptr().cast(),
                     needed,
                     &mut needed,
                     &mut count,
@@ -557,7 +627,13 @@ pub fn list_services() -> Vec<ServiceEntry> {
     #[cfg(not(windows))]
     {
         let Ok(output) = std::process::Command::new("systemctl")
-            .args(["list-units", "--type=service", "--all", "--no-pager", "--plain"])
+            .args([
+                "list-units",
+                "--type=service",
+                "--all",
+                "--no-pager",
+                "--plain",
+            ])
             .output()
         else {
             return Vec::new();
@@ -577,7 +653,12 @@ pub fn list_services() -> Vec<ServiceEntry> {
                 Some(ServiceEntry {
                     name: name.to_string(),
                     display_name: desc,
-                    status: if active == "active" { "Running" } else { active }.to_string(),
+                    status: if active == "active" {
+                        "Running"
+                    } else {
+                        active
+                    }
+                    .to_string(),
                     startup_type: "systemd".to_string(),
                     pid: None,
                 })
@@ -636,8 +717,15 @@ pub fn list_startup_apps() -> Vec<StartupEntry> {
                 if rc != 0 {
                     break;
                 }
-                let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-                let words: Vec<u16> = data_buf[..data_len as usize]
+                idx += 1;
+                // Only decode REG_SZ (1) and REG_EXPAND_SZ (2) string entries.
+                if kind != 1 && kind != 2 {
+                    continue;
+                }
+                let name_take = (name_len as usize).min(name_buf.len());
+                let data_take = (data_len as usize).min(data_buf.len());
+                let name = String::from_utf16_lossy(&name_buf[..name_take]);
+                let words: Vec<u16> = data_buf[..data_take]
                     .chunks_exact(2)
                     .map(|c| u16::from_le_bytes([c[0], c[1]]))
                     .collect();
@@ -649,7 +737,6 @@ pub fn list_startup_apps() -> Vec<StartupEntry> {
                     location: label.to_string(),
                     enabled: true,
                 });
-                idx += 1;
             }
             unsafe { RegCloseKey(hkey) };
         }

@@ -4,8 +4,8 @@ mod views;
 use crate::collector::TelemetryCollector;
 use crate::history::HistoryStore;
 use crate::model::{
-    AppPage, AppSettings, ConnectionEntry, FileLockEntry, PriorityLevel, ProcessEntry,
-    ProcessSort, ProcessViewMode, ServiceEntry, StartupEntry, SystemSnapshot,
+    AppPage, AppSettings, ConnectionEntry, FileLockEntry, PriorityLevel, ProcessEntry, ProcessSort,
+    ProcessViewMode, ServiceEntry, StartupEntry, SystemSnapshot,
 };
 use crate::platform;
 use crate::rules::RuleStore;
@@ -173,20 +173,28 @@ impl ArgusReplicaApp {
                     continue;
                 }
                 if let Some(rule) = self.rules.match_for(&p.name) {
-                    if let Some(prio) = rule.priority {
-                        if platform::set_priority(p.pid, prio).is_ok() {
-                            self.priority_flags.insert(p.pid, prio);
-                        }
+                    if let Some(prio) = rule.priority
+                        && platform::set_priority(p.pid, prio).is_ok()
+                    {
+                        self.priority_flags.insert(p.pid, prio);
                     }
-                    if let Some(eff) = rule.efficiency_mode {
-                        if platform::set_efficiency_mode(p.pid, eff).is_ok() {
-                            self.efficiency_flags.insert(p.pid, eff);
-                        }
+                    if let Some(eff) = rule.efficiency_mode
+                        && platform::set_efficiency_mode(p.pid, eff).is_ok()
+                    {
+                        self.efficiency_flags.insert(p.pid, eff);
                     }
                     self.rules_applied_pids.insert(key);
                 }
             }
         }
+
+        let live_pids: HashSet<u32> = procs.iter().map(|p| p.pid).collect();
+        let live_keys: HashSet<(u32, u64)> =
+            procs.iter().map(|p| (p.pid, p.start_time_secs)).collect();
+        self.efficiency_flags
+            .retain(|pid, _| live_pids.contains(pid));
+        self.priority_flags.retain(|pid, _| live_pids.contains(pid));
+        self.rules_applied_pids.retain(|k| live_keys.contains(k));
 
         self.snapshot = snap;
         self.processes = procs;
@@ -271,7 +279,11 @@ impl eframe::App for ArgusReplicaApp {
         egui::SidePanel::left("nav_sidebar")
             .exact_width(188.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(self.palette.bg_sidebar).inner_margin(10.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(self.palette.bg_sidebar)
+                    .inner_margin(10.0),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -293,13 +305,11 @@ impl eframe::App for ArgusReplicaApp {
                     let text = format!("{}  {}", page.icon(), page.label());
                     let resp = ui.add_sized(
                         [ui.available_width(), 34.0],
-                        egui::Button::new(
-                            egui::RichText::new(text).color(if selected {
-                                self.palette.accent
-                            } else {
-                                self.palette.text_primary
-                            }),
-                        )
+                        egui::Button::new(egui::RichText::new(text).color(if selected {
+                            self.palette.accent
+                        } else {
+                            self.palette.text_primary
+                        }))
                         .fill(if selected {
                             self.palette.bg_selected
                         } else {
@@ -324,12 +334,20 @@ impl eframe::App for ArgusReplicaApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        let pause_lbl = if self.paused { "▶ Resume" } else { "⏸ Pause" };
+                        let pause_lbl = if self.paused {
+                            "▶ Resume"
+                        } else {
+                            "⏸ Pause"
+                        };
                         if ui.small_button(pause_lbl).clicked() {
                             self.paused = !self.paused;
                         }
                         if ui
-                            .small_button(if self.settings.dark_mode { "☀" } else { "☾" })
+                            .small_button(if self.settings.dark_mode {
+                                "☀"
+                            } else {
+                                "☾"
+                            })
                             .clicked()
                         {
                             self.settings.dark_mode = !self.settings.dark_mode;
@@ -349,7 +367,11 @@ impl eframe::App for ArgusReplicaApp {
         // Bottom live status bar
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(26.0)
-            .frame(egui::Frame::new().fill(self.palette.bg_sidebar).inner_margin(egui::Margin::symmetric(12, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(self.palette.bg_sidebar)
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -363,23 +385,27 @@ impl eframe::App for ArgusReplicaApp {
                         .size(11.5)
                         .color(self.palette.text_secondary),
                     );
-                    if let Some((msg, at)) = &self.last_status_msg {
-                        if at.elapsed() < Duration::from_secs(6) {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    egui::RichText::new(msg)
-                                        .size(11.5)
-                                        .color(self.palette.accent),
-                                );
-                            });
-                        }
+                    if let Some((msg, at)) = &self.last_status_msg
+                        && at.elapsed() < Duration::from_secs(6)
+                    {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(msg)
+                                    .size(11.5)
+                                    .color(self.palette.accent),
+                            );
+                        });
                     }
                 });
             });
 
         // Main page canvas
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(self.palette.bg_canvas).inner_margin(14.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(self.palette.bg_canvas)
+                    .inner_margin(14.0),
+            )
             .show(ctx, |ui| match self.active_page {
                 AppPage::Processes => views::render_processes(self, ui),
                 AppPage::Performance => views::render_performance(self, ui),

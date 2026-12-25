@@ -19,12 +19,13 @@ pub fn interactive_sparkline(
     let width = ui.available_width().max(120.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     paint_sparkline(ui, rect, values, max_value, color, selected_index);
-    if response.clicked() && !values.is_empty() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let t = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-            let idx = (t * (values.len().saturating_sub(1)) as f32).round() as usize;
-            return Some(idx.min(values.len() - 1));
-        }
+    if response.clicked()
+        && !values.is_empty()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let t = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let idx = (t * (values.len().saturating_sub(1)) as f32).round() as usize;
+        return Some(idx.min(values.len() - 1));
     }
     None
 }
@@ -40,7 +41,12 @@ fn paint_sparkline(
     let painter = ui.painter_at(rect);
     let bg = color.gamma_multiply(0.06);
     painter.rect_filled(rect, 6.0, bg);
-    painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, color.gamma_multiply(0.28)), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(1.0_f32, color.gamma_multiply(0.28)),
+        egui::StrokeKind::Inside,
+    );
 
     // Subtle horizontal grid lines (25%, 50%, 75%)
     for frac in [0.25f32, 0.5, 0.75] {
@@ -77,15 +83,18 @@ fn paint_sparkline(
         Stroke::NONE,
     ));
 
-    painter.add(PathShape::line(line_pts.clone(), Stroke::new(1.8_f32, color)));
+    painter.add(PathShape::line(
+        line_pts.clone(),
+        Stroke::new(1.8_f32, color),
+    ));
 
-    if let Some(idx) = selected_index {
-        if let Some(&pt) = line_pts.get(idx) {
-            painter.line_segment(
-                [Pos2::new(pt.x, rect.top()), Pos2::new(pt.x, rect.bottom())],
-                Stroke::new(1.2_f32, Color32::WHITE.gamma_multiply(0.75)),
-            );
-            painter.circle_filled(pt, 4.0, color);
-        }
+    if let Some(idx) = selected_index
+        && let Some(&pt) = line_pts.get(idx)
+    {
+        painter.line_segment(
+            [Pos2::new(pt.x, rect.top()), Pos2::new(pt.x, rect.bottom())],
+            Stroke::new(1.2_f32, Color32::WHITE.gamma_multiply(0.75)),
+        );
+        painter.circle_filled(pt, 4.0, color);
     }
 }
