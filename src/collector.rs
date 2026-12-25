@@ -1,10 +1,13 @@
 use crate::model::{DiskEntry, PriorityLevel, ProcessEntry, SystemSnapshot};
 use std::collections::HashMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use sysinfo::{Components, Disks, Networks, ProcessesToUpdate, System};
+use sysinfo::{
+    Components, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind,
+};
 
 /// Lightweight live system telemetry collector powered by `sysinfo`.
-/// Reuses internal buffers across ticks to keep CPU and RAM overhead minimal.
+/// Uses targeted `ProcessRefreshKind` so unchanged metadata (exe path, cmd)
+/// is never re-allocated or re-read on every tick.
 pub struct TelemetryCollector {
     sys: System,
     disks: Disks,
@@ -12,12 +15,20 @@ pub struct TelemetryCollector {
     components: Components,
     last_tick: Instant,
     prev_disk_bytes: HashMap<u32, (u64, u64)>,
+    refresh_kind: ProcessRefreshKind,
 }
 
 impl TelemetryCollector {
     pub fn new() -> Self {
-        let mut sys = System::new_all();
-        sys.refresh_all();
+        let mut sys = System::new();
+        let refresh_kind = ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_disk_usage()
+            .with_exe(UpdateKind::OnlyIfNotSet);
+        sys.refresh_cpu_all();
+        sys.refresh_memory();
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
         let disks = Disks::new_with_refreshed_list();
         let networks = Networks::new_with_refreshed_list();
         let components = Components::new_with_refreshed_list();
@@ -28,10 +39,11 @@ impl TelemetryCollector {
             components,
             last_tick: Instant::now(),
             prev_disk_bytes: HashMap::new(),
+            refresh_kind,
         }
     }
 
-    /// Collect one fresh system snapshot and process list.
+    /// Collect one fresh system snapshot and process list with minimal allocations.
     pub fn sample(
         &mut self,
         efficiency_flags: &HashMap<u32, bool>,
@@ -43,7 +55,8 @@ impl TelemetryCollector {
 
         self.sys.refresh_cpu_all();
         self.sys.refresh_memory();
-        self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        self.sys
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, self.refresh_kind);
         self.disks.refresh(false);
         self.networks.refresh(false);
         self.components.refresh(false);
@@ -51,11 +64,7 @@ impl TelemetryCollector {
         let cpus = self.sys.cpus();
         let per_core_cpu: Vec<f32> = cpus.iter().map(|c| c.cpu_usage()).collect();
         let total_cpu_percent = self.sys.global_cpu_usage();
-        let cpu_freq_mhz = cpus
-            .iter()
-            .map(|c| c.frequency())
-            .max()
-            .unwrap_or(0);
+        let cpu_freq_mhz = cpus.iter().map(|c| c.frequency()).max().unwrap_or(0);
         let cpu_brand = cpus
             .first()
             .map(|c| c.brand().to_string())
@@ -66,11 +75,19 @@ impl TelemetryCollector {
             .iter()
             .filter(|c| {
                 let l = c.label().to_lowercase();
-                l.contains("cpu") || l.contains("package") || l.contains("tctl") || l.contains("core")
+                l.contains("cpu")
+                    || l.contains("package")
+                    || l.contains("tctl")
+                    || l.contains("core")
             })
             .filter_map(|c| c.temperature())
             .reduce(f32::max)
-            .or_else(|| self.components.iter().filter_map(|c| c.temperature()).reduce(f32::max));
+            .or_else(|| {
+                self.components
+                    .iter()
+                    .filter_map(|c| c.temperature())
+                    .reduce(f32::max)
+            });
 
         let mut net_rx_bps = 0u64;
         let mut net_tx_bps = 0u64;
@@ -81,14 +98,19 @@ impl TelemetryCollector {
 
         let mut total_disk_read_bps = 0u64;
         let mut total_disk_write_bps = 0u64;
-        let mut next_prev = HashMap::with_capacity(self.sys.processes().len());
-        let mut processes = Vec::with_capacity(self.sys.processes().len());
+        let proc_len = self.sys.processes().len();
+        let mut next_prev = HashMap::with_capacity(proc_len);
+        let mut processes = Vec::with_capacity(proc_len);
 
         let core_count = cpus.len().max(1) as f32;
         for (pid, proc_info) in self.sys.processes() {
             let raw_pid = pid.as_u32();
             let usage = proc_info.disk_usage();
-            let (prev_r, prev_w) = self.prev_disk_bytes.get(&raw_pid).copied().unwrap_or((usage.total_read_bytes, usage.total_written_bytes));
+            let (prev_r, prev_w) = self
+                .prev_disk_bytes
+                .get(&raw_pid)
+                .copied()
+                .unwrap_or((usage.total_read_bytes, usage.total_written_bytes));
             let r_bps = (usage.total_read_bytes.saturating_sub(prev_r) as f64 / dt) as u64;
             let w_bps = (usage.total_written_bytes.saturating_sub(prev_w) as f64 / dt) as u64;
             next_prev.insert(raw_pid, (usage.total_read_bytes, usage.total_written_bytes));

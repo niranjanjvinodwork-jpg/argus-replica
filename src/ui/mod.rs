@@ -1,15 +1,17 @@
 mod charts;
+mod icons;
 mod views;
 
 use crate::collector::TelemetryCollector;
 use crate::history::HistoryStore;
 use crate::model::{
-    AppPage, AppSettings, ConnectionEntry, FileLockEntry, PriorityLevel, ProcessEntry, ProcessSort,
-    ProcessViewMode, ServiceEntry, StartupEntry, SystemSnapshot,
+    AppPage, AppSettings, ConnectionEntry, FileLockEntry, PriorityLevel, ProcessEntry,
+    ProcessSort, ProcessViewMode, ServiceEntry, StartupEntry, SystemSnapshot,
 };
 use crate::platform;
 use crate::rules::RuleStore;
 use crate::theme::{self, FluentPalette};
+use egui::{Color32, Pos2, Rect, Sense, TextureHandle, Vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -20,6 +22,9 @@ pub struct ArgusReplicaApp {
     rules: RuleStore,
     settings: AppSettings,
     settings_path: Option<PathBuf>,
+
+    // Embedded Argus brand logo texture
+    logo_texture: Option<TextureHandle>,
 
     // Live state
     snapshot: SystemSnapshot,
@@ -35,7 +40,7 @@ pub struct ArgusReplicaApp {
     disk_ring: VecDeque<f32>,
     net_ring: VecDeque<f32>,
 
-    // Per-process applied flags
+    // Per-process applied flags (pruned every tick to prevent leaks)
     efficiency_flags: HashMap<u32, bool>,
     priority_flags: HashMap<u32, PriorityLevel>,
     rules_applied_pids: HashSet<(u32, u64)>,
@@ -58,8 +63,17 @@ pub struct ArgusReplicaApp {
 
     paused: bool,
     last_sample: Instant,
+    scroll_phase: f32,
     last_status_msg: Option<(String, Instant)>,
     palette: FluentPalette,
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let bytes = include_bytes!("../../assets/logo.png");
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &img.into_raw());
+    Some(ctx.load_texture("argus_logo", color_image, egui::TextureOptions::LINEAR))
 }
 
 impl ArgusReplicaApp {
@@ -76,6 +90,8 @@ impl ArgusReplicaApp {
             .unwrap_or_default();
 
         let palette = theme::apply_theme(&cc.egui_ctx, settings.dark_mode);
+        let logo_texture = load_logo_texture(&cc.egui_ctx);
+
         let mut collector = TelemetryCollector::new();
         let efficiency_flags = HashMap::new();
         let priority_flags = HashMap::new();
@@ -100,6 +116,7 @@ impl ArgusReplicaApp {
             rules,
             settings,
             settings_path,
+            logo_texture,
             snapshot,
             processes,
             connections: Vec::new(),
@@ -127,6 +144,7 @@ impl ArgusReplicaApp {
             history_selected_idx: None,
             paused: false,
             last_sample: Instant::now(),
+            scroll_phase: 0.0,
             last_status_msg: None,
             palette,
         };
@@ -191,8 +209,7 @@ impl ArgusReplicaApp {
         let live_pids: HashSet<u32> = procs.iter().map(|p| p.pid).collect();
         let live_keys: HashSet<(u32, u64)> =
             procs.iter().map(|p| (p.pid, p.start_time_secs)).collect();
-        self.efficiency_flags
-            .retain(|pid, _| live_pids.contains(pid));
+        self.efficiency_flags.retain(|pid, _| live_pids.contains(pid));
         self.priority_flags.retain(|pid, _| live_pids.contains(pid));
         self.rules_applied_pids.retain(|k| live_keys.contains(k));
 
@@ -255,7 +272,6 @@ impl eframe::App for ArgusReplicaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_dropped_files(ctx);
 
-        // Adaptive low-load sampling cadence: throttle automatically when unfocused/paused.
         let focused = ctx.input(|i| i.focused);
         let interval_ms = if self.paused || !focused {
             self.settings.background_interval_ms.max(1000)
@@ -263,7 +279,8 @@ impl eframe::App for ArgusReplicaApp {
             self.settings.refresh_interval_ms.max(250)
         };
         let interval = Duration::from_millis(interval_ms);
-        if self.last_sample.elapsed() >= interval {
+        let elapsed = self.last_sample.elapsed();
+        if elapsed >= interval {
             if !self.paused {
                 self.sample_now();
                 if self.active_page == AppPage::Network {
@@ -272,50 +289,92 @@ impl eframe::App for ArgusReplicaApp {
             } else {
                 self.last_sample = Instant::now();
             }
+            self.scroll_phase = 0.0;
+        } else if !self.paused && focused && matches!(self.active_page, AppPage::Processes | AppPage::Performance) {
+            // Smooth fluid curve gliding between sample ticks (only when focused!).
+            self.scroll_phase = (elapsed.as_secs_f32() / interval.as_secs_f32()).clamp(0.0, 1.0);
         }
-        ctx.request_repaint_after(interval);
 
-        // Left Windows 11-style navigation rail
+        // Smooth 30 fps repaint only when focused on live chart pages; deep sleep otherwise.
+        if !self.paused && focused && matches!(self.active_page, AppPage::Processes | AppPage::Performance) {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            ctx.request_repaint_after(interval);
+        }
+
+        // Left Windows 11-style navigation rail with Argus logo & crisp vector icons
         egui::SidePanel::left("nav_sidebar")
-            .exact_width(188.0)
+            .exact_width(184.0)
             .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(self.palette.bg_sidebar)
-                    .inner_margin(10.0),
-            )
+            .frame(egui::Frame::new().fill(self.palette.bg_sidebar).inner_margin(10.0))
             .show(ctx, |ui| {
+                ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("◈ Argus Replica")
-                            .strong()
-                            .size(16.0)
-                            .color(self.palette.accent),
-                    );
+                    if let Some(tex) = &self.logo_texture {
+                        ui.image((tex.id(), Vec2::splat(22.0)));
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("Argus")
+                                .strong()
+                                .size(15.5)
+                                .color(self.palette.text_primary),
+                        );
+                        ui.label(
+                            egui::RichText::new("Task Manager")
+                                .size(10.5)
+                                .color(self.palette.text_secondary),
+                        );
+                    });
                 });
-                ui.label(
-                    egui::RichText::new("Task Manager")
-                        .size(11.0)
-                        .color(self.palette.text_secondary),
-                );
                 ui.add_space(12.0);
 
                 for page in AppPage::ALL {
                     let selected = self.active_page == page;
-                    let text = format!("{}  {}", page.icon(), page.label());
-                    let resp = ui.add_sized(
-                        [ui.available_width(), 34.0],
-                        egui::Button::new(egui::RichText::new(text).color(if selected {
-                            self.palette.accent
-                        } else {
-                            self.palette.text_primary
-                        }))
-                        .fill(if selected {
-                            self.palette.bg_selected
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        }),
-                    );
+                    let width = ui.available_width();
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+                    let hovered = resp.hovered();
+
+                    // Smooth hover/select background fill
+                    let bg = if selected {
+                        self.palette.bg_selected
+                    } else if hovered {
+                        self.palette.bg_card_hover
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if bg != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(rect, 6.0, bg);
+                    }
+
+                    // Crisp Windows 11 / Argus 3px left indicator pill on active tab
+                    if selected {
+                        let pill_rect = Rect::from_center_size(
+                            Pos2::new(rect.left() + 3.0, rect.center().y),
+                            Vec2::new(3.0, 16.0),
+                        );
+                        ui.painter().rect_filled(pill_rect, 2.0, self.palette.accent);
+                    }
+
+                    let icon_color = if selected {
+                        self.palette.accent
+                    } else {
+                        self.palette.text_secondary
+                    };
+                    let text_color = if selected {
+                        self.palette.text_primary
+                    } else {
+                        self.palette.text_secondary
+                    };
+
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    child.horizontal_centered(|ui| {
+                        ui.add_space(12.0);
+                        icons::draw_nav_icon(ui, page, icon_color, 16.0);
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(page.label()).size(13.0).color(text_color));
+                    });
+
                     if resp.clicked() {
                         self.active_page = page;
                         match page {
@@ -334,22 +393,46 @@ impl eframe::App for ArgusReplicaApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        let pause_lbl = if self.paused {
-                            "▶ Resume"
-                        } else {
-                            "⏸ Pause"
-                        };
-                        if ui.small_button(pause_lbl).clicked() {
+                        let (pr, presp) = ui.allocate_exact_size(Vec2::new(78.0, 26.0), Sense::click());
+                        ui.painter().rect_filled(
+                            pr,
+                            5.0,
+                            if presp.hovered() {
+                                self.palette.bg_card_hover
+                            } else {
+                                self.palette.bg_card
+                            },
+                        );
+                        let mut pc = ui.new_child(egui::UiBuilder::new().max_rect(pr));
+                        pc.centered_and_justified(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                icons::draw_play_pause(ui, self.paused, self.palette.text_primary);
+                                ui.label(
+                                    egui::RichText::new(if self.paused { "Resume" } else { "Pause" })
+                                        .size(11.5),
+                                );
+                            });
+                        });
+                        if presp.clicked() {
                             self.paused = !self.paused;
                         }
-                        if ui
-                            .small_button(if self.settings.dark_mode {
-                                "☀"
+
+                        let (tr, tresp) = ui.allocate_exact_size(Vec2::new(30.0, 26.0), Sense::click());
+                        ui.painter().rect_filled(
+                            tr,
+                            5.0,
+                            if tresp.hovered() {
+                                self.palette.bg_card_hover
                             } else {
-                                "☾"
-                            })
-                            .clicked()
-                        {
+                                self.palette.bg_card
+                            },
+                        );
+                        let mut tc = ui.new_child(egui::UiBuilder::new().max_rect(tr));
+                        tc.centered_and_justified(|ui| {
+                            icons::draw_theme_icon(ui, self.settings.dark_mode, self.palette.text_primary);
+                        });
+                        if tresp.clicked() {
                             self.settings.dark_mode = !self.settings.dark_mode;
                             self.palette = theme::apply_theme(ctx, self.settings.dark_mode);
                             self.save_settings();
@@ -401,11 +484,7 @@ impl eframe::App for ArgusReplicaApp {
 
         // Main page canvas
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(self.palette.bg_canvas)
-                    .inner_margin(14.0),
-            )
+            .frame(egui::Frame::new().fill(self.palette.bg_canvas).inner_margin(12.0))
             .show(ctx, |ui| match self.active_page {
                 AppPage::Processes => views::render_processes(self, ui),
                 AppPage::Performance => views::render_performance(self, ui),

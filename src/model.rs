@@ -39,19 +39,6 @@ impl AppPage {
             Self::Settings => "Settings",
         }
     }
-
-    pub const fn icon(self) -> &'static str {
-        match self {
-            Self::Processes => "▤",
-            Self::Performance => "∿",
-            Self::History => "◷",
-            Self::Network => "⇄",
-            Self::FileLocks => "🔒",
-            Self::Services => "⚙",
-            Self::Startup => "▷",
-            Self::Settings => "☰",
-        }
-    }
 }
 
 /// Process table display mode.

@@ -5,13 +5,15 @@ use crate::model::{
 use crate::platform;
 use crate::theme::{self, card_frame};
 use crate::ui::ArgusReplicaApp;
-use crate::ui::charts;
-use egui::{Color32, RichText, ScrollArea, Ui};
+use crate::ui::{charts, icons};
+use egui::{Align, Color32, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Ui, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub fn render_processes(app: &mut ArgusReplicaApp, ui: &mut Ui) {
-    // Top mini-chart summary strip (CPU, Memory, Disk, Network)
+    let phase = app.scroll_phase;
+
+    // Top live smooth sparkline strip (CPU, Memory, Disk, Network)
     ui.columns(4, |cols| {
         let cpu_vals: Vec<f32> = app.cpu_ring.iter().copied().collect();
         let mem_vals: Vec<f32> = app.mem_ring.iter().copied().collect();
@@ -20,72 +22,56 @@ pub fn render_processes(app: &mut ArgusReplicaApp, ui: &mut Ui) {
 
         card_frame(&app.palette).show(&mut cols[0], |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("CPU").strong().color(app.palette.cpu_line));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{:.1}%", app.snapshot.total_cpu_percent)).strong(),
-                    );
+                ui.label(RichText::new("CPU").strong().size(12.5).color(app.palette.cpu_line));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{:.1}%", app.snapshot.total_cpu_percent)).strong().size(13.5));
                 });
             });
-            charts::sparkline(ui, &cpu_vals, 100.0, app.palette.cpu_line, 36.0);
+            charts::sparkline_smooth(ui, &cpu_vals, 100.0, app.palette.cpu_line, 40.0, phase);
         });
 
         card_frame(&app.palette).show(&mut cols[1], |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Memory").strong().color(app.palette.mem_line));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{:.0}%", app.snapshot.mem_percent())).strong());
+                ui.label(RichText::new("Memory").strong().size(12.5).color(app.palette.mem_line));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{:.0}%", app.snapshot.mem_percent())).strong().size(13.5));
                 });
             });
-            charts::sparkline(ui, &mem_vals, 100.0, app.palette.mem_line, 36.0);
+            charts::sparkline_smooth(ui, &mem_vals, 100.0, app.palette.mem_line, 40.0, phase);
         });
 
         card_frame(&app.palette).show(&mut cols[2], |ui| {
-            let total = app
-                .snapshot
-                .disk_read_bps
-                .saturating_add(app.snapshot.disk_write_bps);
+            let total = app.snapshot.disk_read_bps.saturating_add(app.snapshot.disk_write_bps);
             let max_d = disk_vals.iter().copied().fold(64.0f32, f32::max);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Disk").strong().color(app.palette.disk_line));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format_rate(total)).size(12.0));
+                ui.label(RichText::new("Disk").strong().size(12.5).color(app.palette.disk_line));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(format_rate(total)).strong().size(12.0));
                 });
             });
-            charts::sparkline(ui, &disk_vals, max_d, app.palette.disk_line, 36.0);
+            charts::sparkline_smooth(ui, &disk_vals, max_d, app.palette.disk_line, 40.0, phase);
         });
 
         card_frame(&app.palette).show(&mut cols[3], |ui| {
-            let total = app
-                .snapshot
-                .net_rx_bps
-                .saturating_add(app.snapshot.net_tx_bps);
+            let total = app.snapshot.net_rx_bps.saturating_add(app.snapshot.net_tx_bps);
             let max_n = net_vals.iter().copied().fold(64.0f32, f32::max);
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Network")
-                        .strong()
-                        .color(app.palette.net_line),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format_rate(total)).size(12.0));
+                ui.label(RichText::new("Network").strong().size(12.5).color(app.palette.net_line));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(format_rate(total)).strong().size(12.0));
                 });
             });
-            charts::sparkline(ui, &net_vals, max_n, app.palette.net_line, 36.0);
+            charts::sparkline_smooth(ui, &net_vals, max_n, app.palette.net_line, 40.0, phase);
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
 
     // Toolbar: view mode, search, and end task actions
     ui.horizontal(|ui| {
         ui.selectable_value(&mut app.process_view_mode, ProcessViewMode::Apps, "Apps");
         ui.selectable_value(&mut app.process_view_mode, ProcessViewMode::Flat, "List");
-        ui.selectable_value(
-            &mut app.process_view_mode,
-            ProcessViewMode::Tree,
-            "Process Tree",
-        );
+        ui.selectable_value(&mut app.process_view_mode, ProcessViewMode::Tree, "Process Tree");
 
         ui.separator();
         ui.add(
@@ -94,14 +80,13 @@ pub fn render_processes(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 .hint_text("Search name or PID..."),
         );
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(pid) = app.selected_pid {
                 if ui
                     .button(RichText::new("End tree").color(app.palette.danger))
                     .clicked()
                 {
-                    let res = platform::kill_process_tree(pid, &app.processes);
-                    match res {
+                    match platform::kill_process_tree(pid, &app.processes) {
                         Ok(n) => app.set_status(format!("Ended {n} process(es) in tree of {pid}")),
                         Err(e) => app.set_status(e),
                     }
@@ -121,7 +106,7 @@ pub fn render_processes(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         });
     });
 
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 
     // Build filtered + sorted display list
     let query = app.process_search.trim().to_lowercase();
@@ -137,111 +122,149 @@ pub fn render_processes(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 })
                 .cloned()
                 .collect();
-            if app.process_view_mode == ProcessViewMode::Apps {
-                // Keep foreground/active or matching processes near the top with same sorting.
-                sort_processes(&mut filtered, app.process_sort, app.sort_desc);
-            } else {
-                sort_processes(&mut filtered, app.process_sort, app.sort_desc);
-            }
+            sort_processes(&mut filtered, app.process_sort, app.sort_desc);
             filtered.into_iter().map(|p| (p, 0)).collect()
         }
         ProcessViewMode::Tree => build_tree_rows(&app.processes, &query),
     };
 
-    // Header row
+    // Responsive column widths so nothing clips off the right edge!
+    let total_w = ui.available_width().max(640.0);
+    let w_pid = 68.0;
+    let w_cpu = 78.0;
+    let w_mem = 96.0;
+    let w_disk = 96.0;
+    let w_status = 92.0;
+    let w_name = (total_w - w_pid - w_cpu - w_mem - w_disk - w_status - 18.0).max(180.0);
+
+    // Crisp table header with vector sort chevrons
     ui.horizontal(|ui| {
-        sort_header(
-            ui,
-            "Name",
-            240.0,
-            ProcessSort::Name,
-            &mut app.process_sort,
-            &mut app.sort_desc,
-        );
-        sort_header(
-            ui,
-            "PID",
-            66.0,
-            ProcessSort::Pid,
-            &mut app.process_sort,
-            &mut app.sort_desc,
-        );
-        sort_header(
-            ui,
-            "CPU",
-            74.0,
-            ProcessSort::Cpu,
-            &mut app.process_sort,
-            &mut app.sort_desc,
-        );
-        sort_header(
-            ui,
-            "Memory",
-            96.0,
-            ProcessSort::Memory,
-            &mut app.process_sort,
-            &mut app.sort_desc,
-        );
-        sort_header(
-            ui,
-            "Disk",
-            96.0,
-            ProcessSort::Disk,
-            &mut app.process_sort,
-            &mut app.sort_desc,
-        );
-        sort_header(
-            ui,
-            "Status",
-            120.0,
-            ProcessSort::Status,
-            &mut app.process_sort,
-            &mut app.sort_desc,
-        );
+        ui.spacing_mut().item_spacing.x = 0.0;
+        sort_header(ui, "Name", w_name, ProcessSort::Name, &mut app.process_sort, &mut app.sort_desc, Align::LEFT, app.palette.accent);
+        sort_header(ui, "PID", w_pid, ProcessSort::Pid, &mut app.process_sort, &mut app.sort_desc, Align::RIGHT, app.palette.accent);
+        sort_header(ui, "CPU", w_cpu, ProcessSort::Cpu, &mut app.process_sort, &mut app.sort_desc, Align::RIGHT, app.palette.accent);
+        sort_header(ui, "Memory", w_mem, ProcessSort::Memory, &mut app.process_sort, &mut app.sort_desc, Align::RIGHT, app.palette.accent);
+        sort_header(ui, "Disk", w_disk, ProcessSort::Disk, &mut app.process_sort, &mut app.sort_desc, Align::RIGHT, app.palette.accent);
+        sort_header(ui, "Status", w_status, ProcessSort::Status, &mut app.process_sort, &mut app.sort_desc, Align::RIGHT, app.palette.accent);
     });
     ui.separator();
 
     let mut pending_action: Option<RowAction> = None;
+    let row_h = 26.0;
 
     ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show_rows(ui, 24.0, rows.len(), |ui, range| {
-            for (proc, depth) in rows.drain(range) {
+        .show_rows(ui, row_h, rows.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (offset, (proc, depth)) in rows.drain(range).enumerate() {
                 let selected = app.selected_pid == Some(proc.pid);
-                let indent = "  ".repeat(depth.min(8));
-                let badge = if proc.efficiency_mode { " 🍃" } else { "" };
-                let label_text = format!("{indent}{}{badge}", proc.name);
+                let (row_rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(total_w - 8.0, row_h),
+                    Sense::click(),
+                );
 
-                let row_resp = ui.horizontal(|ui| {
-                    let resp = ui.add_sized(
-                        [240.0, 22.0],
-                        egui::SelectableLabel::new(selected, label_text),
+                // Alternating subtle stripe / hover / selection background
+                let base_bg = if selected {
+                    app.palette.bg_selected
+                } else if resp.hovered() {
+                    app.palette.bg_card_hover
+                } else if offset % 2 == 1 {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 5)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                if base_bg != Color32::TRANSPARENT {
+                    ui.painter().rect_filled(row_rect, 4.0, base_bg);
+                }
+
+                // Compute exact cell rects for heat-map tinting
+                let mut x = row_rect.left();
+                let r_name = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(w_name, row_h));
+                x += w_name;
+                let r_pid = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(w_pid, row_h));
+                x += w_pid;
+                let r_cpu = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(w_cpu, row_h));
+                x += w_cpu;
+                let r_mem = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(w_mem, row_h));
+                x += w_mem;
+                let r_disk = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(w_disk, row_h));
+                x += w_disk;
+                let r_status = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(w_status, row_h));
+
+                // Argus amber heat-map cell shading (matches theme.json thresholds!)
+                let cpu_heat = ((proc.cpu_percent - 1.0) / 39.0).clamp(0.0, 1.0);
+                let mem_heat = ((proc.memory_bytes as f32 - 200_000_000.0) / 1_900_000_000.0).clamp(0.0, 1.0);
+                let disk_bps = proc.total_disk_bps();
+                let disk_heat = if disk_bps > 1_048_576 {
+                    ((disk_bps as f32 / 1_048_576.0).log10() / 2.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if cpu_heat > 0.01 {
+                    ui.painter().rect_filled(r_cpu.shrink2(Vec2::new(1.0, 1.0)), 2.0, app.palette.heat_bg(cpu_heat));
+                }
+                if mem_heat > 0.01 {
+                    ui.painter().rect_filled(r_mem.shrink2(Vec2::new(1.0, 1.0)), 2.0, app.palette.heat_bg(mem_heat));
+                }
+                if disk_heat > 0.01 {
+                    ui.painter().rect_filled(r_disk.shrink2(Vec2::new(1.0, 1.0)), 2.0, app.palette.heat_bg(disk_heat));
+                }
+
+                // Name cell (LEFT-aligned + crisp process icon badge!)
+                let mut name_ui = ui.new_child(egui::UiBuilder::new().max_rect(r_name));
+                name_ui.horizontal_centered(|ui| {
+                    ui.add_space(6.0 + (depth.min(6) as f32) * 14.0);
+                    icons::draw_process_badge(ui, &proc.name, 16.0);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(&proc.name)
+                            .size(12.5)
+                            .color(app.palette.text_primary),
                     );
-                    ui.add_sized([66.0, 22.0], egui::Label::new(proc.pid.to_string()));
-                    let cpu_color = if proc.cpu_percent > 25.0 {
-                        app.palette.warning
-                    } else {
-                        app.palette.text_primary
-                    };
-                    ui.add_sized(
-                        [74.0, 22.0],
-                        egui::Label::new(
-                            RichText::new(format!("{:.1}%", proc.cpu_percent)).color(cpu_color),
-                        ),
-                    );
-                    ui.add_sized(
-                        [96.0, 22.0],
-                        egui::Label::new(format_bytes(proc.memory_bytes)),
-                    );
-                    ui.add_sized(
-                        [96.0, 22.0],
-                        egui::Label::new(format_rate(proc.total_disk_bps())),
-                    );
-                    ui.add_sized([120.0, 22.0], egui::Label::new(proc.status.clone()));
-                    resp
+                    if proc.efficiency_mode {
+                        ui.label(RichText::new("Eco").size(10.0).color(app.palette.success));
+                    }
                 });
 
-                let resp = row_resp.inner;
+                // Numeric columns (RIGHT-aligned!)
+                let text_col = app.palette.text_primary;
+                let dim_col = app.palette.text_secondary;
+                ui.painter().text(
+                    Pos2::new(r_pid.right() - 8.0, r_pid.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    proc.pid.to_string(),
+                    egui::FontId::proportional(12.0),
+                    dim_col,
+                );
+                ui.painter().text(
+                    Pos2::new(r_cpu.right() - 8.0, r_cpu.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{:.1}%", proc.cpu_percent),
+                    egui::FontId::proportional(12.0),
+                    text_col,
+                );
+                ui.painter().text(
+                    Pos2::new(r_mem.right() - 8.0, r_mem.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    format_bytes(proc.memory_bytes),
+                    egui::FontId::proportional(12.0),
+                    text_col,
+                );
+                ui.painter().text(
+                    Pos2::new(r_disk.right() - 8.0, r_disk.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    format_rate(disk_bps),
+                    egui::FontId::proportional(12.0),
+                    dim_col,
+                );
+                ui.painter().text(
+                    Pos2::new(r_status.right() - 8.0, r_status.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    &proc.status,
+                    egui::FontId::proportional(11.5),
+                    dim_col,
+                );
+
                 if resp.clicked() {
                     app.selected_pid = Some(proc.pid);
                 }
@@ -265,48 +288,25 @@ pub fn render_processes(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                         "Enable Efficiency mode"
                     };
                     if ui.button(eff_label).clicked() {
-                        pending_action = Some(RowAction::Efficiency(
-                            proc.pid,
-                            proc.name.clone(),
-                            next_eff,
-                            false,
-                        ));
+                        pending_action = Some(RowAction::Efficiency(proc.pid, proc.name.clone(), next_eff, false));
                         ui.close_menu();
                     }
                     if ui.button(format!("{eff_label} + Save rule")).clicked() {
-                        pending_action = Some(RowAction::Efficiency(
-                            proc.pid,
-                            proc.name.clone(),
-                            next_eff,
-                            true,
-                        ));
+                        pending_action = Some(RowAction::Efficiency(proc.pid, proc.name.clone(), next_eff, true));
                         ui.close_menu();
                     }
                     ui.menu_button("Set priority", |ui| {
                         for level in PriorityLevel::ALL {
                             let active = proc.priority == level;
                             if ui.selectable_label(active, level.label()).clicked() {
-                                pending_action = Some(RowAction::Priority(
-                                    proc.pid,
-                                    proc.name.clone(),
-                                    level,
-                                    false,
-                                ));
+                                pending_action = Some(RowAction::Priority(proc.pid, proc.name.clone(), level, false));
                                 ui.close_menu();
                             }
                         }
                         ui.separator();
                         for level in PriorityLevel::ALL {
-                            if ui
-                                .button(format!("{} (Save rule)", level.label()))
-                                .clicked()
-                            {
-                                pending_action = Some(RowAction::Priority(
-                                    proc.pid,
-                                    proc.name.clone(),
-                                    level,
-                                    true,
-                                ));
+                            if ui.button(format!("{} (Save rule)", level.label())).clicked() {
+                                pending_action = Some(RowAction::Priority(proc.pid, proc.name.clone(), level, true));
                                 ui.close_menu();
                             }
                         }
@@ -370,6 +370,7 @@ enum RowAction {
     Priority(u32, String, PriorityLevel, bool),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sort_header(
     ui: &mut Ui,
     label: &str,
@@ -377,19 +378,36 @@ fn sort_header(
     col: ProcessSort,
     current: &mut ProcessSort,
     desc: &mut bool,
+    align: Align,
+    accent: Color32,
 ) {
-    let arrow = if *current == col {
-        if *desc { " ▼" } else { " ▲" }
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+    let active = *current == col;
+    let color = if active || resp.hovered() {
+        ui.visuals().text_color()
     } else {
-        ""
+        ui.visuals().weak_text_color()
     };
-    if ui
-        .add_sized(
-            [width, 22.0],
-            egui::Button::new(format!("{label}{arrow}")).frame(false),
-        )
-        .clicked()
-    {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    if align == Align::RIGHT {
+        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(6.0);
+            if active {
+                icons::draw_sort_arrow(ui, *desc, accent);
+            }
+            ui.label(RichText::new(label).strong().size(12.0).color(color));
+        });
+    } else {
+        child.horizontal_centered(|ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(label).strong().size(12.0).color(color));
+            if active {
+                icons::draw_sort_arrow(ui, *desc, accent);
+            }
+        });
+    }
+
+    if resp.clicked() {
         if *current == col {
             *desc = !*desc;
         } else {
@@ -461,21 +479,21 @@ fn build_tree_rows(processes: &[ProcessEntry], query: &str) -> Vec<(ProcessEntry
 }
 
 pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
+    let phase = app.scroll_phase;
     ScrollArea::vertical().show(ui, |ui| {
         ui.heading("Performance");
         ui.add_space(6.0);
 
-        // CPU Card
         card_frame(&app.palette).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("CPU").strong().size(18.0).color(app.palette.cpu_line));
                 ui.label(RichText::new(&app.snapshot.cpu_brand).color(app.palette.text_secondary));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(format!("{:.1}%", app.snapshot.total_cpu_percent)).strong().size(20.0));
                 });
             });
             let cpu_vals: Vec<f32> = app.cpu_ring.iter().copied().collect();
-            charts::sparkline(ui, &cpu_vals, 100.0, app.palette.cpu_line, 110.0);
+            charts::sparkline_smooth(ui, &cpu_vals, 100.0, app.palette.cpu_line, 118.0, phase);
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("Speed: {:.2} GHz", app.snapshot.cpu_freq_mhz as f64 / 1000.0));
@@ -512,11 +530,10 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         ui.add_space(10.0);
 
         ui.columns(2, |cols| {
-            // Memory Card
             card_frame(&app.palette).show(&mut cols[0], |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Memory").strong().size(16.0).color(app.palette.mem_line));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!(
                                 "{} / {} ({:.1}%)",
@@ -529,7 +546,7 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                     });
                 });
                 let mem_vals: Vec<f32> = app.mem_ring.iter().copied().collect();
-                charts::sparkline(ui, &mem_vals, 100.0, app.palette.mem_line, 86.0);
+                charts::sparkline_smooth(ui, &mem_vals, 100.0, app.palette.mem_line, 86.0, phase);
                 ui.label(
                     RichText::new(format!(
                         "Swap / Pagefile: {} / {}",
@@ -541,23 +558,20 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 );
             });
 
-            // Network Card
             card_frame(&app.palette).show(&mut cols[1], |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Network").strong().size(16.0).color(app.palette.net_line));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            format!(
-                                "↓ {}   ↑ {}",
-                                format_rate(app.snapshot.net_rx_bps),
-                                format_rate(app.snapshot.net_tx_bps)
-                            ),
-                        );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(format!(
+                            "Down {}   Up {}",
+                            format_rate(app.snapshot.net_rx_bps),
+                            format_rate(app.snapshot.net_tx_bps)
+                        ));
                     });
                 });
                 let net_vals: Vec<f32> = app.net_ring.iter().copied().collect();
                 let max_n = net_vals.iter().copied().fold(64.0f32, f32::max);
-                charts::sparkline(ui, &net_vals, max_n, app.palette.net_line, 86.0);
+                charts::sparkline_smooth(ui, &net_vals, max_n, app.palette.net_line, 86.0, phase);
                 ui.label(
                     RichText::new("Live aggregate receive + transmit rate")
                         .size(12.0)
@@ -568,11 +582,10 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
 
         ui.add_space(10.0);
 
-        // Disks Card
         card_frame(&app.palette).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Disks").strong().size(16.0).color(app.palette.disk_line));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(format!(
                         "Read: {}   Write: {}",
                         format_rate(app.snapshot.disk_read_bps),
@@ -582,7 +595,7 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
             });
             let disk_vals: Vec<f32> = app.disk_ring.iter().copied().collect();
             let max_d = disk_vals.iter().copied().fold(64.0f32, f32::max);
-            charts::sparkline(ui, &disk_vals, max_d, app.palette.disk_line, 72.0);
+            charts::sparkline_smooth(ui, &disk_vals, max_d, app.palette.disk_line, 74.0, phase);
             ui.add_space(6.0);
             for disk in &app.snapshot.disks {
                 let frac = if disk.total_bytes == 0 {
@@ -601,22 +614,6 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 });
             }
         });
-
-        ui.add_space(10.0);
-
-        // GPU Card
-        card_frame(&app.palette).show(ui, |ui| {
-            ui.label(RichText::new("GPU & Hardware Sensors").strong().size(16.0).color(app.palette.gpu_line));
-            if let Some(pct) = app.snapshot.gpu_percent {
-                ui.label(format!("Utilization: {pct:.1}%"));
-            } else {
-                ui.label(
-                    RichText::new("GPU telemetry activates automatically when vendor DXGI/NVML/ADL counters are available on Windows.")
-                        .size(12.0)
-                        .color(app.palette.text_secondary),
-                );
-            }
-        });
     });
 }
 
@@ -628,7 +625,7 @@ pub fn render_history(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         ui.selectable_value(&mut app.history_window_secs, 300, "5 min");
         ui.selectable_value(&mut app.history_window_secs, 1800, "30 min");
         ui.selectable_value(&mut app.history_window_secs, u64::MAX / 2, "All");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button("Clear history").clicked() {
                 app.history.clear();
                 app.history_selected_idx = None;
@@ -636,11 +633,9 @@ pub fn render_history(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         });
     });
     ui.label(
-        RichText::new(
-            "Click anywhere on the timeline chart to inspect the busiest processes at that moment.",
-        )
-        .size(12.0)
-        .color(app.palette.text_secondary),
+        RichText::new("Click anywhere on the timeline chart to inspect the busiest processes at that moment.")
+            .size(12.0)
+            .color(app.palette.text_secondary),
     );
     ui.add_space(8.0);
 
@@ -649,28 +644,20 @@ pub fn render_history(app: &mut ArgusReplicaApp, ui: &mut Ui) {
     let mem_values: Vec<f32> = slice.iter().map(|s| s.mem_percent).collect();
 
     card_frame(&app.palette).show(ui, |ui| {
-        ui.label(
-            RichText::new("CPU History (click to inspect)")
-                .strong()
-                .color(app.palette.cpu_line),
-        );
+        ui.label(RichText::new("CPU History (click to inspect)").strong().color(app.palette.cpu_line));
         if let Some(clicked) = charts::interactive_sparkline(
             ui,
             &cpu_values,
             100.0,
             app.palette.cpu_line,
-            120.0,
+            124.0,
             app.history_selected_idx,
         ) {
             app.history_selected_idx = Some(clicked);
         }
         ui.add_space(8.0);
-        ui.label(
-            RichText::new("Memory History")
-                .strong()
-                .color(app.palette.mem_line),
-        );
-        charts::sparkline(ui, &mem_values, 100.0, app.palette.mem_line, 64.0);
+        ui.label(RichText::new("Memory History").strong().color(app.palette.mem_line));
+        charts::sparkline_smooth(ui, &mem_values, 100.0, app.palette.mem_line, 68.0, 0.0);
     });
 
     ui.add_space(10.0);
@@ -690,26 +677,27 @@ pub fn render_history(app: &mut ArgusReplicaApp, ui: &mut Ui) {
             format!("{}h {}m ago", age_secs / 3600, (age_secs % 3600) / 60)
         };
         card_frame(&app.palette).show(ui, |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "Snapshot ({age_label})  —  CPU {:.1}%  |  Memory {:.1}%  |  Disk {}  |  Net {}",
-                        sample.cpu_percent,
-                        sample.mem_percent,
-                        format_rate(sample.disk_bps),
-                        format_rate(sample.net_bps)
-                    ))
-                    .strong(),
-                );
-                ui.separator();
-                for p in &sample.top_processes {
-                    ui.horizontal(|ui| {
-                        ui.add_sized([220.0, 20.0], egui::Label::new(&p.name));
-                        ui.add_sized([70.0, 20.0], egui::Label::new(format!("PID {}", p.pid)));
-                        ui.add_sized([80.0, 20.0], egui::Label::new(format!("{:.1}% CPU", p.cpu_percent)));
-                        ui.label(format_bytes(p.memory_bytes));
-                    });
-                }
-            });
+            ui.label(
+                RichText::new(format!(
+                    "Snapshot ({age_label})  —  CPU {:.1}%  |  Memory {:.1}%  |  Disk {}  |  Net {}",
+                    sample.cpu_percent,
+                    sample.mem_percent,
+                    format_rate(sample.disk_bps),
+                    format_rate(sample.net_bps)
+                ))
+                .strong(),
+            );
+            ui.separator();
+            for p in &sample.top_processes {
+                ui.horizontal(|ui| {
+                    icons::draw_process_badge(ui, &p.name, 16.0);
+                    ui.add_sized([220.0, 20.0], egui::Label::new(&p.name));
+                    ui.add_sized([70.0, 20.0], egui::Label::new(format!("PID {}", p.pid)));
+                    ui.add_sized([80.0, 20.0], egui::Label::new(format!("{:.1}% CPU", p.cpu_percent)));
+                    ui.label(format_bytes(p.memory_bytes));
+                });
+            }
+        });
     }
 }
 
@@ -722,7 +710,7 @@ pub fn render_network(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 .desired_width(220.0)
                 .hint_text("Search port, IP, process..."),
         );
-        if ui.button("↻ Refresh").clicked() {
+        if ui.button("Refresh").clicked() {
             app.refresh_connections();
         }
     });
@@ -744,26 +732,11 @@ pub fn render_network(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         .collect();
 
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [60.0, 20.0],
-            egui::Label::new(RichText::new("Proto").strong()),
-        );
-        ui.add_sized(
-            [180.0, 20.0],
-            egui::Label::new(RichText::new("Local Address").strong()),
-        );
-        ui.add_sized(
-            [180.0, 20.0],
-            egui::Label::new(RichText::new("Remote Address").strong()),
-        );
-        ui.add_sized(
-            [110.0, 20.0],
-            egui::Label::new(RichText::new("State").strong()),
-        );
-        ui.add_sized(
-            [70.0, 20.0],
-            egui::Label::new(RichText::new("PID").strong()),
-        );
+        ui.add_sized([60.0, 20.0], egui::Label::new(RichText::new("Proto").strong()));
+        ui.add_sized([180.0, 20.0], egui::Label::new(RichText::new("Local Address").strong()));
+        ui.add_sized([180.0, 20.0], egui::Label::new(RichText::new("Remote Address").strong()));
+        ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new("State").strong()));
+        ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new("PID").strong()));
         ui.label(RichText::new("Process").strong());
     });
     ui.separator();
@@ -772,14 +745,8 @@ pub fn render_network(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         for c in &filtered[range] {
             ui.horizontal(|ui| {
                 ui.add_sized([60.0, 20.0], egui::Label::new(&c.protocol));
-                ui.add_sized(
-                    [180.0, 20.0],
-                    egui::Label::new(format!("{}:{}", c.local_addr, c.local_port)),
-                );
-                ui.add_sized(
-                    [180.0, 20.0],
-                    egui::Label::new(format!("{}:{}", c.remote_addr, c.remote_port)),
-                );
+                ui.add_sized([180.0, 20.0], egui::Label::new(format!("{}:{}", c.local_addr, c.local_port)));
+                ui.add_sized([180.0, 20.0], egui::Label::new(format!("{}:{}", c.remote_addr, c.remote_port)));
                 ui.add_sized([110.0, 20.0], egui::Label::new(&c.state));
                 ui.add_sized(
                     [70.0, 20.0],
@@ -820,33 +787,24 @@ pub fn render_file_locks(app: &mut ArgusReplicaApp, ui: &mut Ui) {
 
     ui.add_space(8.0);
     if app.file_locks.is_empty() {
-        ui.label(
-            RichText::new("No locking processes reported for the selected path.")
-                .color(app.palette.text_secondary),
-        );
+        ui.label(RichText::new("No locking processes reported for the selected path.").color(app.palette.text_secondary));
     } else {
         let mut kill_pid = None;
         ScrollArea::vertical().show(ui, |ui| {
             for lock in &app.file_locks {
                 card_frame(&app.palette).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        icons::draw_process_badge(ui, &lock.process_name, 18.0);
                         ui.label(RichText::new(&lock.process_name).strong());
                         ui.label(format!("PID {}", lock.pid));
                         ui.label(RichText::new(&lock.app_type).color(app.palette.text_secondary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .button(RichText::new("End process").color(app.palette.danger))
-                                .clicked()
-                            {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button(RichText::new("End process").color(app.palette.danger)).clicked() {
                                 kill_pid = Some(lock.pid);
                             }
                         });
                     });
-                    ui.label(
-                        RichText::new(&lock.path)
-                            .size(11.5)
-                            .color(app.palette.text_secondary),
-                    );
+                    ui.label(RichText::new(&lock.path).size(11.5).color(app.palette.text_secondary));
                 });
             }
         });
@@ -871,7 +829,7 @@ pub fn render_services(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 .desired_width(220.0)
                 .hint_text("Search services..."),
         );
-        if ui.button("↻ Refresh").clicked() {
+        if ui.button("Refresh").clicked() {
             app.refresh_services();
         }
     });
@@ -891,25 +849,14 @@ pub fn render_services(app: &mut ArgusReplicaApp, ui: &mut Ui) {
     ScrollArea::vertical().show_rows(ui, 22.0, filtered.len(), |ui, range| {
         for s in &filtered[range] {
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [200.0, 20.0],
-                    egui::Label::new(RichText::new(&s.name).strong()),
-                );
+                ui.add_sized([200.0, 20.0], egui::Label::new(RichText::new(&s.name).strong()));
                 let st_color = if s.status == "Running" {
                     app.palette.success
                 } else {
                     app.palette.text_secondary
                 };
-                ui.add_sized(
-                    [80.0, 20.0],
-                    egui::Label::new(RichText::new(&s.status).color(st_color)),
-                );
-                ui.add_sized(
-                    [72.0, 20.0],
-                    egui::Label::new(
-                        RichText::new(&s.startup_type).color(app.palette.text_secondary),
-                    ),
-                );
+                ui.add_sized([80.0, 20.0], egui::Label::new(RichText::new(&s.status).color(st_color)));
+                ui.add_sized([72.0, 20.0], egui::Label::new(RichText::new(&s.startup_type).color(app.palette.text_secondary)));
                 ui.add_sized(
                     [60.0, 20.0],
                     egui::Label::new(s.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into())),
@@ -923,7 +870,7 @@ pub fn render_services(app: &mut ArgusReplicaApp, ui: &mut Ui) {
 pub fn render_startup(app: &mut ArgusReplicaApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.heading("Startup Apps");
-        if ui.button("↻ Refresh").clicked() {
+        if ui.button("Refresh").clicked() {
             app.refresh_startup();
         }
     });
@@ -935,23 +882,13 @@ pub fn render_startup(app: &mut ArgusReplicaApp, ui: &mut Ui) {
             for item in &app.startup_apps {
                 card_frame(&app.palette).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        icons::draw_process_badge(ui, &item.name, 18.0);
                         ui.label(RichText::new(&item.name).strong());
-                        let status_color = if item.enabled {
-                            app.palette.success
-                        } else {
-                            app.palette.text_secondary
-                        };
-                        ui.label(
-                            RichText::new(if item.enabled { "Enabled" } else { "Disabled" })
-                                .color(status_color),
-                        );
+                        let status_color = if item.enabled { app.palette.success } else { app.palette.text_secondary };
+                        ui.label(RichText::new(if item.enabled { "Enabled" } else { "Disabled" }).color(status_color));
                         ui.label(RichText::new(&item.location).color(app.palette.text_secondary));
                     });
-                    ui.label(
-                        RichText::new(&item.command)
-                            .size(11.5)
-                            .color(app.palette.text_secondary),
-                    );
+                    ui.label(RichText::new(&item.command).size(11.5).color(app.palette.text_secondary));
                 });
             }
         });
@@ -1021,7 +958,7 @@ pub fn render_settings(app: &mut ArgusReplicaApp, ctx: &egui::Context, ui: &mut 
             } else {
                 for (i, rule) in app.rules.rules().iter().enumerate() {
                     ui.horizontal(|ui| {
-                        let status = if rule.enabled { "●" } else { "○" };
+                        let status = if rule.enabled { "ON" } else { "OFF" };
                         if ui.small_button(status).clicked() {
                             toggle_idx = Some(i);
                         }
@@ -1045,12 +982,5 @@ pub fn render_settings(app: &mut ArgusReplicaApp, ctx: &egui::Context, ui: &mut 
                 app.rules.remove(i);
             }
         });
-
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new("Clean-room Rust implementation — MIT License — zero code copied from Ray-lea/Argus.")
-                .size(11.5)
-                .color(Color32::GRAY),
-        );
     });
 }
