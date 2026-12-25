@@ -83,6 +83,7 @@ pub struct ArgusReplicaApp {
     scroll_phase: f32,
     last_status_msg: Option<(String, Instant)>,
     palette: FluentPalette,
+    window_hwnd: Option<isize>,
 }
 
 fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
@@ -108,6 +109,11 @@ impl ArgusReplicaApp {
 
         let palette = theme::apply_theme(&cc.egui_ctx, settings.dark_mode);
         let logo_texture = load_logo_texture(&cc.egui_ctx);
+        let window_hwnd = crate::win_mica::hwnd_from_frame(cc);
+        if let Some(hwnd) = window_hwnd {
+            crate::win_mica::apply_mica(hwnd, settings.dark_mode);
+            crate::win_mica::start_global_hotkey(hwnd);
+        }
 
         let hw_probe = crate::hardware::HardwareProbe::spawn();
         let hw_info = hw_probe.snapshot();
@@ -188,6 +194,7 @@ impl ArgusReplicaApp {
             scroll_phase: 0.0,
             last_status_msg: None,
             palette,
+            window_hwnd,
         };
         app.refresh_connections();
         app
@@ -416,20 +423,29 @@ impl eframe::App for ArgusReplicaApp {
                     if sel_anim > 0.01 {
                         ui.painter().rect_filled(
                             rect,
-                            6.0,
+                            8.0,
                             self.palette.bg_selected.gamma_multiply(sel_anim),
+                        );
+                        ui.painter().rect_stroke(
+                            rect,
+                            8.0,
+                            egui::Stroke::new(
+                                1.0_f32,
+                                self.palette.border_strong.gamma_multiply(sel_anim),
+                            ),
+                            egui::StrokeKind::Inside,
                         );
                         // Smooth growing Windows 11 / Argus 3px left indicator pill
                         let pill_h = 16.0 * sel_anim;
                         let pill_rect = Rect::from_center_size(
-                            Pos2::new(rect.left() + 3.0, rect.center().y),
+                            Pos2::new(rect.left() + 4.0, rect.center().y),
                             Vec2::new(3.0, pill_h.max(2.0)),
                         );
                         ui.painter().rect_filled(pill_rect, 2.0, self.palette.accent);
                     } else if hov_anim > 0.01 {
                         ui.painter().rect_filled(
                             rect,
-                            6.0,
+                            8.0,
                             self.palette.bg_card_hover.gamma_multiply(hov_anim),
                         );
                     }
@@ -514,12 +530,15 @@ impl eframe::App for ArgusReplicaApp {
                         if tresp.clicked() {
                             self.settings.dark_mode = !self.settings.dark_mode;
                             self.palette = theme::apply_theme(ctx, self.settings.dark_mode);
+                            if let Some(hwnd) = self.window_hwnd {
+                                crate::win_mica::apply_mica(hwnd, self.settings.dark_mode);
+                            }
                             self.save_settings();
                         }
                     });
                     ui.separator();
                     ui.label(
-                        egui::RichText::new("Drop any file here\nto check locks")
+                        egui::RichText::new("Alt + A: Toggle window\nDrop any file for locks")
                             .size(11.0)
                             .color(self.palette.text_secondary),
                     );
@@ -574,6 +593,10 @@ impl eframe::App for ArgusReplicaApp {
                 AppPage::Startup => views::render_startup(self, ui),
                 AppPage::Settings => views::render_settings(self, ctx, ui),
             });
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

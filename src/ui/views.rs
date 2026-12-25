@@ -196,7 +196,7 @@ pub fn render_processes(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 } else if resp.hovered() {
                     app.palette.bg_card_hover
                 } else if offset % 2 == 1 {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 5)
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 3)
                 } else {
                     Color32::TRANSPARENT
                 };

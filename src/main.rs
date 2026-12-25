@@ -9,6 +9,7 @@ mod rules;
 mod theme;
 mod ui;
 mod win_icons;
+mod win_mica;
 
 fn load_app_icon() -> Option<egui::IconData> {
     let bytes = include_bytes!("../assets/logo.png");
@@ -26,6 +27,7 @@ fn main() -> eframe::Result<()> {
         .with_title("Argus — Task Manager")
         .with_inner_size([1220.0, 760.0])
         .with_min_inner_size([900.0, 540.0])
+        .with_transparent(true)
         .with_drag_and_drop(true);
 
     if let Some(icon) = load_app_icon() {
