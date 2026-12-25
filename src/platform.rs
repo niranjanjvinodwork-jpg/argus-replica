@@ -173,7 +173,7 @@ pub fn set_efficiency_mode(pid: u32, enable: bool) -> Result<(), String> {
 /// Query processes holding locks/handles on a file or folder.
 pub fn find_file_locks(
     target: &Path,
-    processes: &[ProcessEntry],
+    #[cfg_attr(windows, allow(unused_variables))] processes: &[ProcessEntry],
 ) -> Result<Vec<FileLockEntry>, String> {
     if !target.exists() {
         return Err(format!("Path does not exist: {}", target.display()));
