@@ -155,7 +155,12 @@ fn extract_icon_with_fallback(ctx: &Context, name: &str, exe_path: &str) -> Opti
     }
 
     // 4. Generic real Windows executable icon via SHGFI_USEFILEATTRIBUTES (matches Task Manager!)
-    extract_exe_icon(ctx, &format!("{name}.exe"), true)
+    let fallback_name = if lower.ends_with(".exe") {
+        name.to_string()
+    } else {
+        format!("{name}.exe")
+    };
+    extract_exe_icon(ctx, &fallback_name, true)
 }
 
 #[cfg(not(windows))]

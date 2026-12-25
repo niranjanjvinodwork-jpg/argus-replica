@@ -330,6 +330,14 @@ impl eframe::App for ArgusReplicaApp {
         self.icon_cache.begin_frame();
         self.handle_dropped_files(ctx);
 
+        // In-app fallback for Alt+A only when the global RegisterHotKey is unavailable.
+        if !crate::win_mica::hotkey_registered()
+            && ctx.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::A))
+            && let Some(hwnd) = self.window_hwnd
+        {
+            crate::win_mica::toggle_window(hwnd);
+        }
+
         let focused = ctx.input(|i| i.focused);
         let interval_ms = if self.paused || !focused {
             self.settings.background_interval_ms.max(1500)
@@ -537,8 +545,13 @@ impl eframe::App for ArgusReplicaApp {
                         }
                     });
                     ui.separator();
+                    let hk_label = if crate::win_mica::hotkey_registered() {
+                        "Alt + A: Toggle (Active)"
+                    } else {
+                        "Alt + A: In-app / In use"
+                    };
                     ui.label(
-                        egui::RichText::new("Alt + A: Toggle window\nDrop any file for locks")
+                        egui::RichText::new(format!("{hk_label}\nDrop any file for locks"))
                             .size(11.0)
                             .color(self.palette.text_secondary),
                     );

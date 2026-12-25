@@ -14,52 +14,89 @@ pub fn render_processes(app: &mut ArgusReplicaApp, ui: &mut Ui) {
     let phase = app.scroll_phase;
     let ctx = ui.ctx().clone();
 
-    // Top live smooth sparkline strip (CPU, Memory, Disk, Network) — zero per-frame allocations
+    // Top live smooth sparkline strip (CPU, Memory, Disk, Network) — unified with Performance cards
+    let mut jump_to_perf = false;
     ui.columns(4, |cols| {
-        card_frame(&app.palette).show(&mut cols[0], |ui| {
+        let r0 = card_frame(&app.palette).show(&mut cols[0], |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("CPU").strong().size(12.5).color(app.palette.cpu_line));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(format!("{:.1}%", app.snapshot.total_cpu_percent)).strong().size(13.5));
                 });
             });
-            charts::sparkline_smooth(ui, &app.cpu_vals, 100.0, app.palette.cpu_line, 40.0, phase);
+            charts::sparkline_smooth(ui, &app.cpu_vals, 100.0, app.palette.cpu_line, 44.0, phase);
+            ui.label(
+                RichText::new(format!("{:.2} GHz  ·  {} cores", app.snapshot.cpu_freq_mhz as f64 / 1000.0, app.snapshot.per_core_cpu.len()))
+                    .size(10.5)
+                    .color(app.palette.text_secondary),
+            );
         });
+        if cols[0].interact(r0.response.rect, egui::Id::new("kpi_cpu"), Sense::click()).clicked() {
+            jump_to_perf = true;
+        }
 
-        card_frame(&app.palette).show(&mut cols[1], |ui| {
+        let r1 = card_frame(&app.palette).show(&mut cols[1], |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Memory").strong().size(12.5).color(app.palette.mem_line));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(format!("{:.0}%", app.snapshot.mem_percent())).strong().size(13.5));
                 });
             });
-            charts::sparkline_smooth(ui, &app.mem_vals, 100.0, app.palette.mem_line, 40.0, phase);
+            charts::sparkline_smooth(ui, &app.mem_vals, 100.0, app.palette.mem_line, 44.0, phase);
+            ui.label(
+                RichText::new(format!("{} / {}", format_bytes(app.snapshot.mem_used_bytes), format_bytes(app.snapshot.mem_total_bytes)))
+                    .size(10.5)
+                    .color(app.palette.text_secondary),
+            );
         });
+        if cols[1].interact(r1.response.rect, egui::Id::new("kpi_mem"), Sense::click()).clicked() {
+            jump_to_perf = true;
+        }
 
-        card_frame(&app.palette).show(&mut cols[2], |ui| {
+        let r2 = card_frame(&app.palette).show(&mut cols[2], |ui| {
             let total = app.snapshot.disk_read_bps.saturating_add(app.snapshot.disk_write_bps);
             let max_d = app.disk_vals.iter().copied().fold(64.0f32, f32::max);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Disk").strong().size(12.5).color(app.palette.disk_line));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format_rate(total)).strong().size(12.0));
+                    ui.label(RichText::new(format_rate(total)).strong().size(12.5));
                 });
             });
-            charts::sparkline_smooth(ui, &app.disk_vals, max_d, app.palette.disk_line, 40.0, phase);
+            charts::sparkline_smooth(ui, &app.disk_vals, max_d, app.palette.disk_line, 44.0, phase);
+            ui.label(
+                RichText::new(format!("R {}  ·  W {}", format_rate(app.snapshot.disk_read_bps), format_rate(app.snapshot.disk_write_bps)))
+                    .size(10.5)
+                    .color(app.palette.text_secondary),
+            );
         });
+        if cols[2].interact(r2.response.rect, egui::Id::new("kpi_disk"), Sense::click()).clicked() {
+            jump_to_perf = true;
+        }
 
-        card_frame(&app.palette).show(&mut cols[3], |ui| {
+        let r3 = card_frame(&app.palette).show(&mut cols[3], |ui| {
             let total = app.snapshot.net_rx_bps.saturating_add(app.snapshot.net_tx_bps);
             let max_n = app.net_vals.iter().copied().fold(64.0f32, f32::max);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Network").strong().size(12.5).color(app.palette.net_line));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format_rate(total)).strong().size(12.0));
+                    ui.label(RichText::new(format_rate(total)).strong().size(12.5));
                 });
             });
-            charts::sparkline_smooth(ui, &app.net_vals, max_n, app.palette.net_line, 40.0, phase);
+            charts::sparkline_smooth(ui, &app.net_vals, max_n, app.palette.net_line, 44.0, phase);
+            ui.label(
+                RichText::new(format!("Down {}  ·  Up {}", format_rate(app.snapshot.net_rx_bps), format_rate(app.snapshot.net_tx_bps)))
+                    .size(10.5)
+                    .color(app.palette.text_secondary),
+            );
         });
+        if cols[3].interact(r3.response.rect, egui::Id::new("kpi_net"), Sense::click()).clicked() {
+            jump_to_perf = true;
+        }
     });
+    if jump_to_perf {
+        app.active_page = crate::model::AppPage::Performance;
+        app.page_changed_at = std::time::Instant::now();
+    }
 
     ui.add_space(8.0);
 
@@ -501,18 +538,32 @@ fn build_tree_indices(processes: &[ProcessEntry], query: &str) -> Vec<(usize, us
     out
 }
 
+fn metric_bar(ui: &mut Ui, fraction: f32, color: Color32, width: f32, height: f32) {
+    let frac = fraction.clamp(0.0, 1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let radius = height * 0.5;
+    ui.painter().rect_filled(rect, radius, Color32::from_rgba_unmultiplied(255, 255, 255, 16));
+    if frac > 0.005 {
+        let fill_w = (rect.width() * frac).max(height);
+        let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w.min(rect.width()), rect.height()));
+        ui.painter().rect_filled(fill_rect, radius, color.gamma_multiply(0.85));
+    }
+}
+
 pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
     let phase = app.scroll_phase;
     ScrollArea::vertical().show(ui, |ui| {
-        ui.heading("Performance");
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+        ui.heading(RichText::new("Performance").size(20.0).color(app.palette.text_primary));
         ui.add_space(6.0);
 
         card_frame(&app.palette).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("CPU").strong().size(18.0).color(app.palette.cpu_line));
-                ui.label(RichText::new(&app.snapshot.cpu_brand).color(app.palette.text_secondary));
+                ui.label(RichText::new("CPU").strong().size(15.5).color(app.palette.cpu_line));
+                ui.label(RichText::new(&app.snapshot.cpu_brand).size(12.0).color(app.palette.text_secondary));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{:.1}%", app.snapshot.total_cpu_percent)).strong().size(20.0));
+                    ui.label(RichText::new(format!("{:.1}%", app.snapshot.total_cpu_percent)).strong().size(18.0));
                 });
             });
             charts::sparkline_smooth(ui, &app.cpu_vals, 100.0, app.palette.cpu_line, 118.0, phase);
@@ -539,12 +590,12 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
 
             if !app.snapshot.per_core_cpu.is_empty() {
                 ui.add_space(8.0);
-                ui.label(RichText::new("Logical cores").size(12.0).color(app.palette.text_secondary));
+                ui.label(RichText::new("Logical cores").size(11.5).color(app.palette.text_secondary));
                 ui.horizontal_wrapped(|ui| {
                     for (idx, &pct) in app.snapshot.per_core_cpu.iter().enumerate() {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(format!("C{idx}: {pct:.0}%")).size(11.0));
-                            ui.add(egui::ProgressBar::new((pct / 100.0).clamp(0.0, 1.0)).desired_width(64.0));
+                            ui.label(RichText::new(format!("C{idx}: {pct:.0}%")).size(11.0).color(app.palette.text_secondary));
+                            metric_bar(ui, pct / 100.0, app.palette.cpu_line, 68.0, 6.0);
                         });
                     }
                 });
@@ -556,7 +607,7 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         ui.columns(2, |cols| {
             card_frame(&app.palette).show(&mut cols[0], |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Memory").strong().size(16.0).color(app.palette.mem_line));
+                    ui.label(RichText::new("Memory").strong().size(15.0).color(app.palette.mem_line));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!(
@@ -565,7 +616,8 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                                 format_bytes(app.snapshot.mem_total_bytes),
                                 app.snapshot.mem_percent()
                             ))
-                            .strong(),
+                            .strong()
+                            .size(13.0),
                         );
                     });
                 });
@@ -576,27 +628,30 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                         format_bytes(app.snapshot.swap_used_bytes),
                         format_bytes(app.snapshot.swap_total_bytes)
                     ))
-                    .size(12.0)
+                    .size(11.5)
                     .color(app.palette.text_secondary),
                 );
             });
 
             card_frame(&app.palette).show(&mut cols[1], |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Network").strong().size(16.0).color(app.palette.net_line));
+                    ui.label(RichText::new("Network").strong().size(15.0).color(app.palette.net_line));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(format!(
-                            "Down {}   Up {}",
-                            format_rate(app.snapshot.net_rx_bps),
-                            format_rate(app.snapshot.net_tx_bps)
-                        ));
+                        ui.label(
+                            RichText::new(format!(
+                                "Down {}   Up {}",
+                                format_rate(app.snapshot.net_rx_bps),
+                                format_rate(app.snapshot.net_tx_bps)
+                            ))
+                            .size(12.5),
+                        );
                     });
                 });
                 let max_n = app.net_vals.iter().copied().fold(64.0f32, f32::max);
                 charts::sparkline_smooth(ui, &app.net_vals, max_n, app.palette.net_line, 86.0, phase);
                 ui.label(
                     RichText::new("Live aggregate receive + transmit rate")
-                        .size(12.0)
+                        .size(11.5)
                         .color(app.palette.text_secondary),
                 );
             });
@@ -606,13 +661,16 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
 
         card_frame(&app.palette).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Disks").strong().size(16.0).color(app.palette.disk_line));
+                ui.label(RichText::new("Disks").strong().size(15.0).color(app.palette.disk_line));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(format!(
-                        "Read: {}   Write: {}",
-                        format_rate(app.snapshot.disk_read_bps),
-                        format_rate(app.snapshot.disk_write_bps)
-                    ));
+                    ui.label(
+                        RichText::new(format!(
+                            "Read: {}   Write: {}",
+                            format_rate(app.snapshot.disk_read_bps),
+                            format_rate(app.snapshot.disk_write_bps)
+                        ))
+                        .size(12.5),
+                    );
                 });
             });
             let max_d = app.disk_vals.iter().copied().fold(64.0f32, f32::max);
@@ -626,12 +684,16 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 };
                 ui.horizontal(|ui| {
                     ui.label(format!("{} ({})", disk.mount_point, disk.file_system));
-                    ui.add(egui::ProgressBar::new(frac).desired_width(180.0));
-                    ui.label(format!(
-                        "{} / {}",
-                        format_bytes(disk.used_bytes),
-                        format_bytes(disk.total_bytes)
-                    ));
+                    metric_bar(ui, frac, app.palette.disk_line, 180.0, 6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} / {}",
+                            format_bytes(disk.used_bytes),
+                            format_bytes(disk.total_bytes)
+                        ))
+                        .size(12.0)
+                        .color(app.palette.text_secondary),
+                    );
                 });
             }
         });
@@ -643,7 +705,7 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
             card_frame(&app.palette).show(&mut cols[0], |ui| {
                 let pwr = &app.hw_info.power;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Power & Battery").strong().size(15.5).color(app.palette.success));
+                    ui.label(RichText::new("Power & Battery").strong().size(14.5).color(app.palette.success));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let source = if pwr.ac_online {
                             if pwr.charging { "Plugged in (Charging)" } else { "AC Power" }
@@ -652,14 +714,14 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                         } else {
                             "Desktop Power"
                         };
-                        ui.label(RichText::new(source).size(12.0).color(app.palette.text_secondary));
+                        ui.label(RichText::new(source).size(11.5).color(app.palette.text_secondary));
                     });
                 });
                 ui.add_space(4.0);
                 if let Some(pct) = pwr.charge_percent {
                     ui.horizontal(|ui| {
-                        ui.add(egui::ProgressBar::new(pct as f32 / 100.0).desired_width(150.0));
-                        ui.label(RichText::new(format!("{pct}%")).strong().size(13.5));
+                        metric_bar(ui, pct as f32 / 100.0, app.palette.success, 150.0, 6.0);
+                        ui.label(RichText::new(format!("{pct}%")).strong().size(13.0));
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -759,6 +821,9 @@ pub fn render_performance(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 });
             });
         }
+            });
+            ui.add_space(6.0);
+        });
     });
 }
 
@@ -833,9 +898,10 @@ pub fn render_history(app: &mut ArgusReplicaApp, ui: &mut Ui) {
                 .strong(),
             );
             ui.separator();
+            let ctx = ui.ctx().clone();
             for p in &sample.top_processes {
                 ui.horizontal(|ui| {
-                    icons::draw_process_badge(ui, &p.name, 16.0);
+                    app.icon_cache.draw_icon(&ctx, ui, &p.name, "", 16.0);
                     ui.add_sized([220.0, 20.0], egui::Label::new(&p.name));
                     ui.add_sized([70.0, 20.0], egui::Label::new(format!("PID {}", p.pid)));
                     ui.add_sized([80.0, 20.0], egui::Label::new(format!("{:.1}% CPU", p.cpu_percent)));
@@ -935,11 +1001,12 @@ pub fn render_file_locks(app: &mut ArgusReplicaApp, ui: &mut Ui) {
         ui.label(RichText::new("No locking processes reported for the selected path.").color(app.palette.text_secondary));
     } else {
         let mut kill_pid = None;
+        let ctx = ui.ctx().clone();
         ScrollArea::vertical().show(ui, |ui| {
             for lock in &app.file_locks {
                 card_frame(&app.palette).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        icons::draw_process_badge(ui, &lock.process_name, 18.0);
+                        app.icon_cache.draw_icon(&ctx, ui, &lock.process_name, "", 18.0);
                         ui.label(RichText::new(&lock.process_name).strong());
                         ui.label(format!("PID {}", lock.pid));
                         ui.label(RichText::new(&lock.app_type).color(app.palette.text_secondary));
@@ -1023,11 +1090,12 @@ pub fn render_startup(app: &mut ArgusReplicaApp, ui: &mut Ui) {
     if app.startup_apps.is_empty() {
         ui.label(RichText::new("No startup entries detected.").color(app.palette.text_secondary));
     } else {
+        let ctx = ui.ctx().clone();
         ScrollArea::vertical().show(ui, |ui| {
             for item in &app.startup_apps {
                 card_frame(&app.palette).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        icons::draw_process_badge(ui, &item.name, 18.0);
+                        app.icon_cache.draw_icon(&ctx, ui, &item.name, &item.command, 18.0);
                         ui.label(RichText::new(&item.name).strong());
                         let status_color = if item.enabled { app.palette.success } else { app.palette.text_secondary };
                         ui.label(RichText::new(if item.enabled { "Enabled" } else { "Disabled" }).color(status_color));

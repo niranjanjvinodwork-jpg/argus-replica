@@ -48,17 +48,17 @@ fn paint_sparkline(
     scroll_phase: f32,
 ) {
     let painter = ui.painter_at(rect);
-    let bg = color.gamma_multiply(0.045);
-    painter.rect_filled(rect, 6.0, bg);
+    let bg = color.gamma_multiply(0.035);
+    painter.rect_filled(rect, 8.0, bg);
     painter.rect_stroke(
         rect,
-        6.0,
-        Stroke::new(1.0_f32, color.gamma_multiply(0.22)),
+        8.0,
+        Stroke::new(1.0_f32, color.gamma_multiply(0.16)),
         egui::StrokeKind::Inside,
     );
 
     // Subtle Argus-style 4x6 grid
-    let grid_stroke = Stroke::new(0.5_f32, color.gamma_multiply(0.14));
+    let grid_stroke = Stroke::new(0.5_f32, color.gamma_multiply(0.10));
     for r in 1..4 {
         let y = rect.bottom() - rect.height() * (r as f32 / 4.0);
         painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], grid_stroke);

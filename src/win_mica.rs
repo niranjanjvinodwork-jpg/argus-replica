@@ -5,7 +5,7 @@
 mod imp {
     use std::ffi::c_void;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -24,6 +24,7 @@ mod imp {
     const HOTKEY_ID: i32 = 0x4152;
 
     const SW_RESTORE: i32 = 9;
+    const SW_SHOW: i32 = 5;
     const SW_MINIMIZE: i32 = 6;
 
     #[repr(C)]
@@ -63,11 +64,21 @@ mod imp {
         fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
         fn GetForegroundWindow() -> isize;
         fn IsIconic(hwnd: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, attach: i32) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
     }
 
     static TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
+    static HOTKEY_ACTIVE: AtomicBool = AtomicBool::new(false);
     static HOTKEY_THREAD: OnceLock<()> = OnceLock::new();
 
     /// Extract raw HWND from eframe's `CreationContext` via `raw-window-handle`.
@@ -88,7 +99,7 @@ mod imp {
         let corners: u32 = DWMWCP_ROUND;
         let backdrop: u32 = DWMSBT_MAINWINDOW;
         // COLORREF is 0x00BBGGRR
-        let border: u32 = if dark { 0x00_33_2e_2c } else { 0x00_dc_d4_d0 };
+        let border: u32 = if dark { 0x00_26_22_20 } else { 0x00_dc_d4_d0 };
         let caption: u32 = if dark { 0x00_13_0f_0e } else { 0x00_f3_f3_f5 };
         let text: u32 = if dark { 0x00_f8_f5_f4 } else { 0x00_22_1c_1b };
         let margins = Margins {
@@ -148,7 +159,11 @@ mod imp {
             let _ = std::thread::Builder::new()
                 .name("alt-a-hotkey".into())
                 .spawn(|| unsafe {
-                    if RegisterHotKey(0, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_A) == 0 {
+                    // Try MOD_ALT | MOD_NOREPEAT first, then plain MOD_ALT as fallback.
+                    let ok = RegisterHotKey(0, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_A) != 0
+                        || RegisterHotKey(0, HOTKEY_ID, MOD_ALT, VK_A) != 0;
+                    HOTKEY_ACTIVE.store(ok, Ordering::Relaxed);
+                    if !ok {
                         return;
                     }
                     let mut msg: Msg = std::mem::zeroed();
@@ -160,9 +175,14 @@ mod imp {
                             }
                         }
                     }
+                    HOTKEY_ACTIVE.store(false, Ordering::Relaxed);
                     let _ = UnregisterHotKey(0, HOTKEY_ID);
                 });
         });
+    }
+
+    pub fn hotkey_registered() -> bool {
+        HOTKEY_ACTIVE.load(Ordering::Relaxed)
     }
 
     pub fn toggle_window(hwnd: isize) {
@@ -171,10 +191,32 @@ mod imp {
         }
         unsafe {
             let minimized = IsIconic(hwnd) != 0;
-            let focused = GetForegroundWindow() == hwnd;
-            if minimized || !focused {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+            let visible = IsWindowVisible(hwnd) != 0;
+            let fg_hwnd = GetForegroundWindow();
+            let focused = fg_hwnd == hwnd;
+
+            if minimized || !visible || !focused {
+                let cur_tid = GetCurrentThreadId();
+                let fg_tid = if fg_hwnd != 0 {
+                    GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+                } else {
+                    0
+                };
+                let attached = fg_tid != 0 && fg_tid != cur_tid
+                    && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+
+                if !visible {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
+                if minimized {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = BringWindowToTop(hwnd);
                 let _ = SetForegroundWindow(hwnd);
+
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+                }
             } else {
                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
             }
@@ -189,6 +231,10 @@ mod imp {
     }
     pub fn apply_mica(_hwnd: isize, _dark: bool) {}
     pub fn start_global_hotkey(_hwnd: isize) {}
+    pub fn hotkey_registered() -> bool {
+        false
+    }
+    pub fn toggle_window(_hwnd: isize) {}
 }
 
-pub use imp::{apply_mica, hwnd_from_frame, start_global_hotkey};
+pub use imp::{apply_mica, hotkey_registered, hwnd_from_frame, start_global_hotkey, toggle_window};
