@@ -1,0 +1,35 @@
+name: Build Windows x64
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Report binary size
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/argus-replica.exe"
+          $mb = [Math]::Round((Get-Item $exe).Length / 1MB, 2)
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Windows x64 Binary`n- \`argus-replica.exe\`: **$mb MB**"
+          Write-Host "argus-replica.exe size: $mb MB"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: argus-replica-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/argus-replica.exe
+          if-no-files-found: error
