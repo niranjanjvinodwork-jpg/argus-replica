@@ -787,8 +787,8 @@ pub fn set_startup_enabled(entry: &StartupEntry, enable: bool) -> Result<(), Str
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Registry::{
-            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_BINARY,
-            RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_BINARY, RegCloseKey, RegCreateKeyW,
+            RegSetValueExW,
         };
         let root: HKEY = if entry.location.eq_ignore_ascii_case("HKLM\\Run") {
             HKEY_LOCAL_MACHINE
@@ -806,17 +806,7 @@ pub fn set_startup_enabled(entry: &StartupEntry, enable: bool) -> Result<(), Str
 
         unsafe {
             let mut hkey: HKEY = std::ptr::null_mut();
-            let rc = RegCreateKeyExW(
-                root,
-                wide_key.as_ptr(),
-                0,
-                std::ptr::null_mut(),
-                0,
-                KEY_SET_VALUE,
-                std::ptr::null(),
-                &mut hkey,
-                std::ptr::null_mut(),
-            );
+            let rc = RegCreateKeyW(root, wide_key.as_ptr(), &mut hkey);
             if rc != 0 {
                 return Err(if entry.location.eq_ignore_ascii_case("HKLM\\Run") {
                     format!("Administrator privileges required to modify {}", entry.name)
